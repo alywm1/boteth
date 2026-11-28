@@ -6,11 +6,11 @@ const path = require('path');
 const PORT = process.env.PORT || 3000;
 const STATE_FILE = path.join(__dirname, 'radar_state.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
-const POLL_MS = 250; // فحص سريع جداً كل ربع ثانية
-const FETCH_TIMEOUT_MS = 1500;
+const FALLBACK_POLL_MS = 1000;
 const WAKE_GRACE_MS = 20000;
 const GAP_THRESHOLD_MS = 5000;
 const SELF_PING_MS = 10 * 60 * 1000;
+const WS_RECONNECT_MS = 2000;
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -19,11 +19,18 @@ const BINANCE_ENDPOINTS = [
     'https://api.binance.com'
 ];
 
+const BINANCE_WS_ENDPOINTS = [
+    'wss://data-stream.binance.vision/stream',
+    'wss://stream.binance.com:9443/stream'
+];
+
 const PAPER_TARGETS = {
     BTCUSDT: { label: 'BTC', qty: 1, tpUsd: 200 },
     ETHUSDT: { label: 'ETH', qty: 1, tpUsd: 10 },
     BNBUSDT: { label: 'BNB', qty: 1, tpUsd: 10 }
 };
+
+const SYMBOLS = Object.keys(PAPER_TARGETS);
 
 const DEFAULT_SETTINGS = {
     trailGuard: true,
@@ -33,6 +40,10 @@ const DEFAULT_SETTINGS = {
 
 let lastPollAt = Date.now();
 let graceUntil = Date.now() + WAKE_GRACE_MS;
+let ws = null;
+let wsEndpointIndex = 0;
+let wsReconnectTimer = null;
+let lastWsMessageAt = 0;
 
 function getUtcDayKey() {
     return new Date().toISOString().slice(0, 10);
@@ -92,29 +103,49 @@ function ensureDay() {
     }
 }
 
-function calcCandleVolumesV5(c) {
-    const totalVol = Number(c[5]);
-    const high = Number(c[2]);
-    const low = Number(c[3]);
-    const close = Number(c[4]);
-    const range = high - low;
-    const ratio = range === 0 ? 0.5 : (close - low) / range;
-    const buyVol = totalVol * ratio;
-    const sellVol = totalVol - buyVol;
-    return { totalVol, buyVol, sellVol };
+function calcCandleVolumesFromValues(open, high, low, close, totalVol) {
+    const vol = Number(totalVol) || 0;
+    const h = Number(high);
+    const l = Number(low);
+    const c = Number(close);
+    const range = h - l;
+    const ratio = range === 0 ? 0.5 : (c - l) / range;
+    const buyVol = vol * ratio;
+    const sellVol = vol - buyVol;
+    return { totalVol: vol, buyVol, sellVol };
 }
 
-function processSymbolTick(sym, currKline) {
+function calcCandleVolumesV5(c) {
+    return calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5]);
+}
+
+function noteTickGap() {
+    const nowMs = Date.now();
+    if ((nowMs - lastPollAt) > GAP_THRESHOLD_MS) {
+        graceUntil = nowMs + WAKE_GRACE_MS;
+        Object.keys(state.watchers || {}).forEach(sym => {
+            if (state.watchers[sym]) {
+                state.watchers[sym].liveDippedBelowOpen = false;
+                state.watchers[sym].armedForReclaim = false;
+            }
+        });
+    }
+    lastPollAt = nowMs;
+}
+
+function processSymbolTickData(sym, tick) {
     ensureDay();
     const cfg = PAPER_TARGETS[sym];
-    if (!cfg || !Array.isArray(currKline) || currKline.length < 6) return;
+    if (!cfg || !tick) return;
 
-    const hourOpenTime = Number(currKline[0]);
-    const openPrice = parseFloat(currKline[1]);
-    const actualHigh = parseFloat(currKline[2]);
-    const actualLow = parseFloat(currKline[3]);
-    const currPrice = parseFloat(currKline[4]);
-    const vols = calcCandleVolumesV5(currKline);
+    const hourOpenTime = Number(tick.hourOpenTime);
+    const openPrice = parseFloat(tick.openPrice);
+    const actualHigh = parseFloat(tick.actualHigh);
+    const actualLow = parseFloat(tick.actualLow);
+    const currPrice = parseFloat(tick.currPrice);
+    if (!Number.isFinite(currPrice) || !Number.isFinite(openPrice)) return;
+
+    const vols = calcCandleVolumesFromValues(openPrice, actualHigh, actualLow, currPrice, tick.totalVol);
 
     state.prices[sym] = currPrice;
 
@@ -165,7 +196,6 @@ function processSymbolTick(sym, currKline) {
         if (t.symbol === sym && t.status === 'OPEN') {
             const floatingPnl = (currPrice - t.entryPrice) * t.qty;
 
-            // تحديث أعلى ربح فعلي وصلته الصفقة
             if (typeof t.peakPnl !== 'number' || floatingPnl > t.peakPnl) {
                 t.peakPnl = floatingPnl;
                 changed = true;
@@ -284,11 +314,23 @@ function processSymbolTick(sym, currKline) {
     }
 }
 
+function processSymbolTick(sym, currKline) {
+    if (!Array.isArray(currKline) || currKline.length < 6) return;
+    processSymbolTickData(sym, {
+        hourOpenTime: currKline[0],
+        openPrice: currKline[1],
+        actualHigh: currKline[2],
+        actualLow: currKline[3],
+        currPrice: currKline[4],
+        totalVol: currKline[5]
+    });
+}
+
 async function fetchKlinesWithFallback(sym) {
     for (const baseUrl of BINANCE_ENDPOINTS) {
         try {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+            const timer = setTimeout(() => controller.abort(), 1500);
             let resp;
             try {
                 resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=2`, { signal: controller.signal });
@@ -313,24 +355,15 @@ async function fetchKlinesWithFallback(sym) {
 }
 
 let isPolling = false;
-async function pollAllSymbols() {
+async function pollAllSymbols(forceEvenIfWsActive = false) {
     if (isPolling) return;
+    const wsHealthy = ws && ws.readyState === 1 && (Date.now() - lastWsMessageAt) < 4000;
+    if (wsHealthy && !forceEvenIfWsActive) return;
+
     isPolling = true;
     try {
-        const nowMs = Date.now();
-        if ((nowMs - lastPollAt) > GAP_THRESHOLD_MS) {
-            graceUntil = nowMs + WAKE_GRACE_MS;
-            Object.keys(state.watchers || {}).forEach(sym => {
-                if (state.watchers[sym]) {
-                    state.watchers[sym].liveDippedBelowOpen = false;
-                    state.watchers[sym].armedForReclaim = false;
-                }
-            });
-        }
-        lastPollAt = nowMs;
-
-        const syms = Object.keys(PAPER_TARGETS);
-        await Promise.all(syms.map(async (sym) => {
+        noteTickGap();
+        await Promise.all(SYMBOLS.map(async (sym) => {
             const data = await fetchKlinesWithFallback(sym);
             if (data) {
                 processSymbolTick(sym, data[data.length - 1]);
@@ -340,6 +373,78 @@ async function pollAllSymbols() {
         console.error('Binance poll error:', err.message);
     } finally {
         isPolling = false;
+    }
+}
+
+function scheduleWsReconnect() {
+    if (wsReconnectTimer) return;
+    wsReconnectTimer = setTimeout(() => {
+        wsReconnectTimer = null;
+        connectBinanceWebSocket();
+    }, WS_RECONNECT_MS);
+}
+
+function connectBinanceWebSocket() {
+    if (typeof globalThis.WebSocket !== 'function') {
+        console.log('Global WebSocket unavailable, using REST fallback');
+        return;
+    }
+
+    const baseWs = BINANCE_WS_ENDPOINTS[wsEndpointIndex % BINANCE_WS_ENDPOINTS.length];
+    const streams = SYMBOLS.map(s => `${s.toLowerCase()}@kline_1h`).join('/');
+    const url = `${baseWs}?streams=${streams}`;
+
+    try {
+        if (ws) {
+            try { ws.close(); } catch (e) {}
+            ws = null;
+        }
+
+        const socket = new globalThis.WebSocket(url);
+        ws = socket;
+
+        socket.addEventListener('open', () => {
+            wsReconnectTimer = null;
+            lastWsMessageAt = Date.now();
+            console.log(`[WS] Connected to ${baseWs}`);
+        });
+
+        socket.addEventListener('message', (event) => {
+            try {
+                lastWsMessageAt = Date.now();
+                noteTickGap();
+                const msg = JSON.parse(event.data);
+                const k = msg && msg.data && msg.data.k;
+                if (!k || !k.s) return;
+                const sym = String(k.s).toUpperCase();
+                if (!PAPER_TARGETS[sym]) return;
+
+                processSymbolTickData(sym, {
+                    hourOpenTime: k.t,
+                    openPrice: k.o,
+                    actualHigh: k.h,
+                    actualLow: k.l,
+                    currPrice: k.c,
+                    totalVol: k.v
+                });
+            } catch (e) {
+                // تجاهل رسائل غير صالحة
+            }
+        });
+
+        socket.addEventListener('error', () => {
+            wsEndpointIndex += 1;
+            scheduleWsReconnect();
+        });
+
+        socket.addEventListener('close', () => {
+            if (ws === socket) ws = null;
+            wsEndpointIndex += 1;
+            scheduleWsReconnect();
+        });
+    } catch (err) {
+        wsEndpointIndex += 1;
+        scheduleWsReconnect();
     }
 }
 
@@ -425,7 +530,8 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, () => {
     console.log(`Hour Radar Server running on http://localhost:${PORT}`);
-    pollAllSymbols();
-    setInterval(pollAllSymbols, POLL_MS);
+    pollAllSymbols(true);
+    connectBinanceWebSocket();
+    setInterval(() => pollAllSymbols(false), FALLBACK_POLL_MS);
     startKeepAlivePing();
 });
