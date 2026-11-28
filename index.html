@@ -97,7 +97,7 @@
             <div class="flex items-center justify-between gap-2 mb-2">
                 <div>
                     <div class="text-xs font-black text-white">🤖 صفقات وهمية تلقائية (BTC / ETH / BNB)</div>
-                    <div class="text-[10px] text-gray-400 mt-0.5">هدف كامل ($200 BTC / $10 ETH &amp; BNB) 24/7 • حماية 50% من أي قمة ربح • إعادة دخول عند الاختراق والشراء &gt; البيع</div>
+                    <div class="text-[10px] text-gray-400 mt-0.5">هدف كامل ($200 BTC / $10 ETH &amp; BNB) 24/7 • حماية 50% من أي قمة ربح • دخول عند كسر الافتتاح ثم اختراقه</div>
                 </div>
                 <button onclick="clearPaperTrades()" class="shrink-0 text-[10px] bg-[#181a20] hover:bg-[#232730] text-rose-400 border border-rose-500/30 px-2.5 py-1 rounded-lg cursor-pointer transition">تصفير اليوم</button>
             </div>
@@ -143,7 +143,7 @@
             </div>
 
             <div id="paper-trades-list" class="space-y-2 max-h-60 overflow-y-auto text-[11px]">
-                <div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه مع تفوق الشراء على البيع (BTC / ETH / BNB)...</div>
+                <div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه صعوداً (BTC / ETH / BNB)...</div>
             </div>
         </div>
 
@@ -447,9 +447,6 @@
             const belowOpenNow = currPrice < openPrice;
             if (actualLow < openPrice || belowOpenNow) {
                 watcher.dippedBelowOpen = true;
-            }
-
-            if (watcher.dippedBelowOpen && belowOpenNow) {
                 watcher.armedForReclaim = true;
             }
 
@@ -520,7 +517,7 @@
             const hasOpenTradeForSymbol = paperState.trades.some(t => t.symbol === sym && t.status === 'OPEN');
             const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
 
-            if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && buyHigherThanSell && currPrice > 0 && !isNearHourEnd) {
+            if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
                 watcher.armedForReclaim = false;
                 watcher.cycleCount += 1;
                 const entryPrice = currPrice;
@@ -596,7 +593,7 @@
             countEl.innerText = String(paperState.trades.length);
 
             if (!paperState.trades.length) {
-                listEl.innerHTML = '<div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه مع تفوق الشراء على البيع (BTC / ETH / BNB)...</div>';
+                listEl.innerHTML = '<div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه صعوداً (BTC / ETH / BNB)...</div>';
                 return;
             }
 
@@ -610,8 +607,8 @@
                     : `<span class="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded text-[10px] font-bold">مغلقة • ${t.closeReason || 'تلقائي'}</span>`;
                 const w = botWatchers[t.symbol];
                 const volCond = w?.buyDominant
-                    ? '<span class="text-emerald-400">شراء &gt; بيع ✓</span>'
-                    : '<span class="text-gray-400">شرط الدخول: شراء &gt; بيع</span>';
+                    ? '<span class="text-emerald-400">شراء &gt; بيع</span>'
+                    : '<span class="text-amber-300">بيع &gt; شراء (مسموح الدخول)</span>';
                 const cycleInfo = w?.armedForReclaim
                     ? '<span class="text-amber-300">جاهز لإعادة الدخول عند الاختراق القادم</span>'
                     : `<span class="text-gray-400">دورة #${t.cycle || 1}</span>`;
