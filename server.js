@@ -30,9 +30,9 @@ function createFreshState(settings = DEFAULT_SETTINGS) {
         settings: Object.assign({}, DEFAULT_SETTINGS, settings),
         prices: { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null },
         watchers: {
-            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null },
-            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null },
-            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null }
+            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
+            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
+            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null }
         }
     };
 }
@@ -110,7 +110,8 @@ function processSymbolTick(sym, currKline) {
             armedForReclaim: false,
             buyDominant: false,
             cycleCount: 0,
-            lastSkipReason: null
+            lastSkipReason: null,
+            lastTickCheck: null
         };
     }
     const watcher = state.watchers[sym];
@@ -201,9 +202,20 @@ function processSymbolTick(sym, currKline) {
     });
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-    const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
+    const reclaimedOpenAbove = watcher.dippedBelowOpen && (currPrice >= openPrice || actualHigh > openPrice) && currPrice >= openPrice;
 
-    // دخول عند كسر الافتتاح ثم اختراقه صعوداً حتى لو كان حجم الشراء أقل من البيع
+    watcher.lastTickCheck = {
+        time: now.toISOString(),
+        openPrice,
+        actualLow,
+        actualHigh,
+        currPrice,
+        dippedBelowOpen: watcher.dippedBelowOpen,
+        armedForReclaim: watcher.armedForReclaim,
+        reclaimedOpenAbove,
+        hasOpenTradeForSymbol
+    };
+
     if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
         watcher.armedForReclaim = false;
         watcher.cycleCount += 1;
@@ -232,11 +244,13 @@ function processSymbolTick(sym, currKline) {
         });
         changed = true;
         console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, buy>sell: ${buyHigherThanSell})`);
-    } else if (reclaimedOpenAbove && !hasOpenTradeForSymbol) {
+    } else if (!hasOpenTradeForSymbol && (currPrice >= openPrice || actualHigh > openPrice)) {
         const reasons = [];
+        if (!watcher.dippedBelowOpen) reasons.push('never_dipped_below_open');
         if (!watcher.armedForReclaim) reasons.push('not_armed');
+        if (currPrice < openPrice) reasons.push('currPrice<openPrice');
         if (isNearHourEnd) reasons.push('near_hour_end');
-        watcher.lastSkipReason = reasons.join(',');
+        if (reasons.length) watcher.lastSkipReason = reasons.join(',');
     }
 
     if (changed) {
