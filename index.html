@@ -109,6 +109,10 @@
                     <span>حماية ربح: يغلق إذا تراجع الربح إلى 50% من أعلى قمة ربح (مثل 1$ ← 0.5$ أو 7$ ← 3.5$)</span>
                 </label>
                 <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
+                    <input id="close-at-first-res-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
+                    <span>إغلاق تلقائي عند الوصول لأول مقاومة بالساعة</span>
+                </label>
+                <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
                     <input id="rebreak-guard-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
                     <span>إغلاق وحماية عند كسر الافتتاح مجدداً + إعادة دخول عند اختراقه</span>
                 </label>
@@ -271,7 +275,7 @@
     <script>
         const AUTO_INTERVAL_MS = 1000;
         const FETCH_TIMEOUT_MS = 5000;
-        const STARTUP_GRACE_MS = 15000;
+        const STARTUP_GRACE_MS = 20000;
         const CLIENT_BOOT_TIME = Date.now();
         const SERVER_API_URL = '/api/radar'; // أو https://your-server-domain/api/radar أو '' للعمل محلياً
         const PAPER_TARGETS = {
@@ -279,8 +283,8 @@
             ETHUSDT: { label: 'ETH', qty: 1, tpUsd: 10 },
             BNBUSDT: { label: 'BNB', qty: 1, tpUsd: 10 }
         };
-        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v5';
-        const DEFAULT_SETTINGS = { trailGuard: true, rebreakGuard: true, closeAtHourEnd: true };
+        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v6';
+        const DEFAULT_SETTINGS = { trailGuard: true, rebreakGuard: true, closeAtHourEnd: true, closeAtFirstRes: true };
 
         let isFetching = false;
         let loopTimer = null;
@@ -300,6 +304,7 @@
             BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 }
         };
         const latestBotPrices = { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null };
+        const latestBotResistances = { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null };
 
         async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
             const controller = new AbortController();
@@ -351,19 +356,23 @@
         function syncExitControlsUI() {
             const s = paperState.settings || DEFAULT_SETTINGS;
             const trailEl = document.getElementById('trail-guard-toggle');
+            const resEl = document.getElementById('close-at-first-res-toggle');
             const rebreakEl = document.getElementById('rebreak-guard-toggle');
             const endEl = document.getElementById('close-at-hour-end-toggle');
             if (trailEl) trailEl.checked = Boolean(s.trailGuard);
+            if (resEl) resEl.checked = s.closeAtFirstRes !== undefined ? Boolean(s.closeAtFirstRes) : true;
             if (rebreakEl) rebreakEl.checked = Boolean(s.rebreakGuard);
             if (endEl) endEl.checked = Boolean(s.closeAtHourEnd);
         }
 
         function saveExitSettings() {
             const trailEl = document.getElementById('trail-guard-toggle');
+            const resEl = document.getElementById('close-at-first-res-toggle');
             const rebreakEl = document.getElementById('rebreak-guard-toggle');
             const endEl = document.getElementById('close-at-hour-end-toggle');
             paperState.settings = {
                 trailGuard: trailEl ? trailEl.checked : true,
+                closeAtFirstRes: resEl ? resEl.checked : true,
                 rebreakGuard: rebreakEl ? rebreakEl.checked : true,
                 closeAtHourEnd: endEl ? endEl.checked : true
             };
@@ -419,6 +428,9 @@
                     if (serverData.prices) {
                         Object.assign(latestBotPrices, serverData.prices);
                     }
+                    if (serverData.resistances) {
+                        Object.assign(latestBotResistances, serverData.resistances);
+                    }
                     if (serverData.watchers) {
                         Object.assign(botWatchers, serverData.watchers);
                     }
@@ -440,12 +452,16 @@
             return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
 
-        function processBotForSymbol(sym, hourOpenTime, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol) {
+        function processBotForSymbol(sym, hourOpenTime, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol, firstResistance = null) {
             ensureCurrentDayState();
             const cfg = PAPER_TARGETS[sym];
             if (!cfg) return;
 
             latestBotPrices[sym] = currPrice;
+            if (Number.isFinite(firstResistance)) {
+                latestBotResistances[sym] = firstResistance;
+            }
+            const activeFirstRes = Number.isFinite(firstResistance) ? firstResistance : latestBotResistances[sym];
             const watcher = botWatchers[sym];
 
             if (watcher.hourOpenTime !== hourOpenTime) {
@@ -466,28 +482,24 @@
             if (!isInStartupGrace && (actualLow < openPrice || belowOpenNow)) {
                 watcher.dippedBelowOpen = true;
                 watcher.armedForReclaim = true;
-            } else if (isInStartupGrace && belowOpenNow) {
-                watcher.dippedBelowOpen = true;
             }
 
             let changed = false;
 
             paperState.trades.forEach(t => {
                 if (t.symbol === sym && t.status === 'OPEN') {
-                    const peakPrice = Math.max(currPrice, actualHigh);
                     const floatingPnl = (currPrice - t.entryPrice) * t.qty;
-                    const maxFloatingPnl = (peakPrice - t.entryPrice) * t.qty;
 
-                    if (typeof t.peakPnl !== 'number' || maxFloatingPnl > t.peakPnl) {
-                        t.peakPnl = maxFloatingPnl;
+                    if (typeof t.peakPnl !== 'number' || floatingPnl > t.peakPnl) {
+                        t.peakPnl = floatingPnl;
                         changed = true;
                     }
 
-                    // 1) إغلاق فوري عند تحقيق الهدف الكامل ($200 لـ BTC أو $10 لـ ETH/BNB) على مدار الساعة
-                    if (maxFloatingPnl >= t.tpUsd || floatingPnl >= t.tpUsd) {
+                    // 1) إغلاق فوري عند تحقيق الهدف الكامل ($200 لـ BTC أو $10 لـ ETH/BNB)
+                    if (floatingPnl >= t.tpUsd) {
                         t.status = 'CLOSED';
                         t.closeReason = 'هدف كامل';
-                        t.exitPrice = peakPrice >= t.targetPrice ? t.targetPrice : currPrice;
+                        t.exitPrice = currPrice;
                         t.realizedPnl = cfg.tpUsd;
                         t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
                         watcher.armedForReclaim = false;
@@ -495,12 +507,24 @@
                         return;
                     }
 
-                    // 2) حماية الربح: إذا تراجع الربح إلى 50% من أعلى قمة وصلتها الصفقة
-                    if (settings.trailGuard && t.peakPnl > 0 && floatingPnl > 0) {
-                        const halfPeakFloor = t.peakPnl * 0.5;
-                        if (floatingPnl <= halfPeakFloor) {
+                    // 2) إغلاق تلقائي فوري عند وصول السعر إلى أول مقاومة في الساعة الحالية
+                    if (settings.closeAtFirstRes && Number.isFinite(activeFirstRes) && currPrice >= activeFirstRes) {
+                        t.status = 'CLOSED';
+                        t.closeReason = `وصول المقاومة الأولى ($${Number(activeFirstRes).toFixed(2)})`;
+                        t.exitPrice = currPrice;
+                        t.realizedPnl = Number(floatingPnl.toFixed(2));
+                        t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+                        watcher.armedForReclaim = false;
+                        changed = true;
+                        return;
+                    }
+
+                    // 3) إغلاق تلقائي فوري إذا تراجع الربح إلى 50% من أعلى ربح وصلته الصفقة
+                    if (settings.trailGuard && t.peakPnl > 0) {
+                        const halfTarget = t.peakPnl * 0.5;
+                        if (floatingPnl <= halfTarget) {
                             t.status = 'CLOSED';
-                            t.closeReason = 'حماية ربح (50% من القمة)';
+                            t.closeReason = `إغلاق 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfTarget.toFixed(2)})`;
                             t.exitPrice = currPrice;
                             t.realizedPnl = Number(floatingPnl.toFixed(2));
                             t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
@@ -510,7 +534,7 @@
                         }
                     }
 
-                    // 3) حماية عند التراجع تحت افتتاح الساعة + تجهيز لإعادة الدخول عند الاختراق القادم
+                    // 4) حماية عند التراجع تحت افتتاح الساعة + تجهيز لإعادة الدخول عند الاختراق القادم
                     if (settings.rebreakGuard && belowOpenNow) {
                         t.status = 'CLOSED';
                         t.closeReason = 'تراجع تحت الافتتاح (حماية)';
@@ -536,8 +560,9 @@
 
             const hasOpenTradeForSymbol = paperState.trades.some(t => t.symbol === sym && t.status === 'OPEN');
             const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
+            const alreadyAtFirstRes = settings.closeAtFirstRes && Number.isFinite(activeFirstRes) && currPrice >= activeFirstRes;
 
-            if (!hasOpenTradeForSymbol && !isInStartupGrace && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
+            if (!hasOpenTradeForSymbol && !isInStartupGrace && watcher.armedForReclaim && reclaimedOpenAbove && !alreadyAtFirstRes && currPrice > 0 && !isNearHourEnd) {
                 watcher.armedForReclaim = false;
                 watcher.cycleCount += 1;
                 const entryPrice = currPrice;
@@ -551,6 +576,7 @@
                     cycle: watcher.cycleCount,
                     hourOpenTime,
                     openPrice,
+                    firstResistance: activeFirstRes,
                     entryPrice,
                     targetPrice,
                     tpUsd: cfg.tpUsd,
@@ -656,7 +682,7 @@
             }).join('');
         }
 
-        async function pollTrackedBots(primarySym, primaryKlinePack) {
+        async function pollTrackedBots(primarySym, primaryKlinePack, primaryFirstRes = null) {
             if (document.hidden) return;
             if (SERVER_API_URL) {
                 await syncWithServer('tick');
@@ -667,11 +693,28 @@
                 if (document.hidden) return;
                 try {
                     let data;
+                    let firstRes = null;
                     if (sym === primarySym && primaryKlinePack) {
                         data = primaryKlinePack;
+                        firstRes = primaryFirstRes;
                     } else {
-                        const r = await fetchWithTimeout(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=2`, {}, FETCH_TIMEOUT_MS);
+                        const r = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1h&limit=26`, {}, FETCH_TIMEOUT_MS);
                         data = await r.json();
+                        if (Array.isArray(data) && data.length >= 5) {
+                            const cCurr = data[data.length - 1];
+                            const cClosed = data.slice(0, -1);
+                            const cOpen = parseFloat(cCurr[1]);
+                            const bPushes = [];
+                            const aPushes = [];
+                            cClosed.forEach(c => {
+                                const p = Math.max(0, parseFloat(c[2]) - parseFloat(c[1]));
+                                aPushes.push(p);
+                                if (parseFloat(c[4]) < parseFloat(c[1])) bPushes.push(p);
+                            });
+                            const avgAllP = aPushes.reduce((a, b) => a + b, 0) / Math.max(1, aPushes.length);
+                            const avgBearP = bPushes.length ? bPushes.reduce((a, b) => a + b, 0) / bPushes.length : avgAllP * 0.4;
+                            firstRes = cOpen + avgBearP;
+                        }
                     }
                     if (!Array.isArray(data) || data.length < 1) return;
                     const curr = data[data.length - 1];
@@ -681,7 +724,7 @@
                     const actualLow = parseFloat(curr[3]);
                     const currPrice = parseFloat(curr[4]);
                     const vols = calcCandleVolumesV5(curr);
-                    processBotForSymbol(sym, hourOpenTime, openPrice, actualHigh, actualLow, currPrice, vols.buyVol, vols.sellVol);
+                    processBotForSymbol(sym, hourOpenTime, openPrice, actualHigh, actualLow, currPrice, vols.buyVol, vols.sellVol, firstRes);
                 } catch (e) {
                     if (e.name !== 'AbortError') console.error(e);
                 }
@@ -868,7 +911,7 @@
             const rawSym = document.getElementById('symbol').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'BTC';
             const sym = rawSym.endsWith('USDT') ? rawSym : rawSym + 'USDT';
             try {
-                const res = await fetchWithTimeout(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=26`, {}, FETCH_TIMEOUT_MS);
+                const res = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1h&limit=26`, {}, FETCH_TIMEOUT_MS);
                 const data = await res.json();
                 if (!Array.isArray(data) || data.length < 5) throw new Error();
                 if (document.hidden) return;
@@ -888,47 +931,6 @@
                 const currPrice = parseFloat(curr[4]);
                 const prevLow = parseFloat(prev[3]);
                 const prevHigh = parseFloat(prev[2]);
-
-                await pollTrackedBots(sym, data);
-                if (document.hidden) return;
-
-                const currVols = calcCandleVolumesV5(curr);
-                const hourTotalVol = currVols.buyVol + currVols.sellVol;
-                const hourBuyPct = hourTotalVol > 0 ? Math.round((currVols.buyVol / hourTotalVol) * 100) : 50;
-                const hourSellPct = 100 - hourBuyPct;
-
-                document.getElementById('hour-buy-vol').innerText = `${formatVol(currVols.buyVol)} (${hourBuyPct}%)`;
-                document.getElementById('hour-sell-vol').innerText = `${formatVol(currVols.sellVol)} (${hourSellPct}%)`;
-                document.getElementById('hour-buy-bar').style.width = `${hourBuyPct}%`;
-
-                const domEl = document.getElementById('hour-dominant');
-                if (currVols.buyVol > currVols.sellVol) {
-                    domEl.innerText = 'المسيطر: شراء';
-                    domEl.className = 'font-bold text-emerald-400';
-                } else {
-                    domEl.innerText = 'المسيطر: بيع';
-                    domEl.className = 'font-bold text-rose-400';
-                }
-
-                if (lowestRecordedInHour === null || actualLow < lowestRecordedInHour) {
-                    if (lowestRecordedInHour !== null && actualLow < lowestRecordedInHour) {
-                        seenLowBreak = true;
-                    }
-                    lowestRecordedInHour = actualLow;
-                }
-                if (actualLow < openPrice || currPrice < openPrice) {
-                    seenDipBelowOpen = true;
-                }
-                if (currPrice > openPrice || actualHigh > openPrice) {
-                    seenBreakAboveOpen = true;
-                }
-                if (seenDipBelowOpen && (currPrice > openPrice || actualHigh > openPrice)) {
-                    brokeOpenThenReclaimed = true;
-                    const candidateHigh = Math.max(currPrice, actualHigh);
-                    highestAfterReclaim = highestAfterReclaim === null
-                        ? candidateHigh
-                        : Math.max(highestAfterReclaim, candidateHigh);
-                }
 
                 const bullDrops = [];
                 const allDrops = [];
@@ -980,6 +982,47 @@
                 const lightHigh = openPrice + avgBearPush;
                 const midHigh = openPrice + avgAllPush;
                 const deepHigh = Math.max(openPrice + deepPush, prevHigh + (avgBearPush * 0.35));
+
+                await pollTrackedBots(sym, data, lightHigh);
+                if (document.hidden) return;
+
+                const currVols = calcCandleVolumesV5(curr);
+                const hourTotalVol = currVols.buyVol + currVols.sellVol;
+                const hourBuyPct = hourTotalVol > 0 ? Math.round((currVols.buyVol / hourTotalVol) * 100) : 50;
+                const hourSellPct = 100 - hourBuyPct;
+
+                document.getElementById('hour-buy-vol').innerText = `${formatVol(currVols.buyVol)} (${hourBuyPct}%)`;
+                document.getElementById('hour-sell-vol').innerText = `${formatVol(currVols.sellVol)} (${hourSellPct}%)`;
+                document.getElementById('hour-buy-bar').style.width = `${hourBuyPct}%`;
+
+                const domEl = document.getElementById('hour-dominant');
+                if (currVols.buyVol > currVols.sellVol) {
+                    domEl.innerText = 'المسيطر: شراء';
+                    domEl.className = 'font-bold text-emerald-400';
+                } else {
+                    domEl.innerText = 'المسيطر: بيع';
+                    domEl.className = 'font-bold text-rose-400';
+                }
+
+                if (lowestRecordedInHour === null || actualLow < lowestRecordedInHour) {
+                    if (lowestRecordedInHour !== null && actualLow < lowestRecordedInHour) {
+                        seenLowBreak = true;
+                    }
+                    lowestRecordedInHour = actualLow;
+                }
+                if (actualLow < openPrice || currPrice < openPrice) {
+                    seenDipBelowOpen = true;
+                }
+                if (currPrice > openPrice || actualHigh > openPrice) {
+                    seenBreakAboveOpen = true;
+                }
+                if (seenDipBelowOpen && (currPrice > openPrice || actualHigh > openPrice)) {
+                    brokeOpenThenReclaimed = true;
+                    const candidateHigh = Math.max(currPrice, actualHigh);
+                    highestAfterReclaim = highestAfterReclaim === null
+                        ? candidateHigh
+                        : Math.max(highestAfterReclaim, candidateHigh);
+                }
 
                 const fmt = (n) => '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
