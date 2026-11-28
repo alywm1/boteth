@@ -7,9 +7,9 @@ const PORT = process.env.PORT || 3000;
 const STATE_FILE = path.join(__dirname, 'radar_state.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
 const POLL_MS = 1000;
-const WAKE_GRACE_MS = 20000; // 20 ثانية سماح بعد التشغيل أو الاستيقاظ
+const WAKE_GRACE_MS = 20000;
 const GAP_THRESHOLD_MS = 5000;
-const SELF_PING_MS = 10 * 60 * 1000; // نبضة إبقاء حية كل 10 دقائق
+const SELF_PING_MS = 10 * 60 * 1000;
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -153,7 +153,6 @@ function processSymbolTick(sym, currKline) {
         watcher.dippedBelowOpen = true;
     }
 
-    // لا نُسلّح صفقة جديدة إلا بعد نزول فعلي تحت الافتتاح أثناء المراقبة الحية بعد انتهاء فترة السماح
     if (!isInGrace && belowOpenNow) {
         watcher.liveDippedBelowOpen = true;
         watcher.armedForReclaim = true;
@@ -172,7 +171,7 @@ function processSymbolTick(sym, currKline) {
                 changed = true;
             }
 
-            // 1) إغلاق فوري عند تحقيق الهدف الكامل ($200 لـ BTC أو $10 لـ ETH/BNB) على مدار الساعة
+            // 1) إغلاق فوري عند تحقيق الهدف الكامل
             if (maxFloatingPnl >= t.tpUsd || floatingPnl >= t.tpUsd) {
                 t.status = 'CLOSED';
                 t.closeReason = 'هدف كامل';
@@ -185,11 +184,11 @@ function processSymbolTick(sym, currKline) {
             }
 
             // 2) حماية الربح: إذا تراجع الربح إلى 50% من أعلى قمة وصلتها الصفقة
-            if (settings.trailGuard && t.peakPnl > 0 && floatingPnl > 0) {
-                const halfPeakFloor = t.peakPnl * 0.5;
+            if (settings.trailGuard && t.peakPnl > 0) {
+                const halfPeakFloor = Number((t.peakPnl * 0.5).toFixed(2));
                 if (floatingPnl <= halfPeakFloor) {
                     t.status = 'CLOSED';
-                    t.closeReason = 'حماية ربح (50% من القمة)';
+                    t.closeReason = `حماية ربح 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfPeakFloor.toFixed(2)})`;
                     t.exitPrice = currPrice;
                     t.realizedPnl = Number(floatingPnl.toFixed(2));
                     t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
@@ -199,7 +198,7 @@ function processSymbolTick(sym, currKline) {
                 }
             }
 
-            // 3) حماية عند التراجع تحت افتتاح الساعة + تجهيز لإعادة الدخول عند الاختراق القادم
+            // 3) حماية عند التراجع تحت افتتاح الساعة
             if (settings.rebreakGuard && belowOpenNow) {
                 t.status = 'CLOSED';
                 t.closeReason = 'تراجع تحت الافتتاح (حماية)';
