@@ -7,6 +7,14 @@ const STATE_FILE = path.join(__dirname, 'radar_state.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
 const POLL_MS = 2000;
 
+// نقاط نهاية بيانات السوق العامة (تتجاوز حظر 451 على سيرفرات أمريكا)
+const BINANCE_ENDPOINTS = [
+    'https://data-api.binance.vision',
+    'https://api-gcp.binance.com',
+    'https://api1.binance.com',
+    'https://api.binance.com'
+];
+
 const PAPER_TARGETS = {
     BTCUSDT: { label: 'BTC', qty: 1, tpUsd: 200 },
     ETHUSDT: { label: 'ETH', qty: 1, tpUsd: 10 },
@@ -161,7 +169,7 @@ function processSymbolTick(sym, currKline) {
                 return;
             }
 
-            // 2) حماية الربح: إذا تراجع الربح إلى 50% من أعلى قمة وصلتها الصفقة (مثل 1$ -> 0.5$ أو 7$ -> 3.5$)
+            // 2) حماية الربح: إذا تراجع الربح إلى 50% من أعلى قمة وصلتها الصفقة
             if (settings.trailGuard && t.peakPnl > 0 && floatingPnl > 0) {
                 const halfPeakFloor = t.peakPnl * 0.5;
                 if (floatingPnl <= halfPeakFloor) {
@@ -202,7 +210,7 @@ function processSymbolTick(sym, currKline) {
     });
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-    const reclaimedOpenAbove = watcher.dippedBelowOpen && (currPrice >= openPrice || actualHigh > openPrice) && currPrice >= openPrice;
+    const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice >= openPrice;
 
     watcher.lastTickCheck = {
         time: now.toISOString(),
@@ -244,11 +252,10 @@ function processSymbolTick(sym, currKline) {
         });
         changed = true;
         console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, buy>sell: ${buyHigherThanSell})`);
-    } else if (!hasOpenTradeForSymbol && (currPrice >= openPrice || actualHigh > openPrice)) {
+    } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
         const reasons = [];
         if (!watcher.dippedBelowOpen) reasons.push('never_dipped_below_open');
         if (!watcher.armedForReclaim) reasons.push('not_armed');
-        if (currPrice < openPrice) reasons.push('currPrice<openPrice');
         if (isNearHourEnd) reasons.push('near_hour_end');
         if (reasons.length) watcher.lastSkipReason = reasons.join(',');
     }
@@ -258,6 +265,29 @@ function processSymbolTick(sym, currKline) {
     }
 }
 
+async function fetchKlinesWithFallback(sym) {
+    for (const baseUrl of BINANCE_ENDPOINTS) {
+        try {
+            const resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=2`);
+            if (resp.status === 451 || resp.status === 403) {
+                continue;
+            }
+            if (!resp.ok) {
+                console.error(`Binance HTTP ${resp.status} from ${baseUrl} for ${sym}`);
+                continue;
+            }
+            const data = await resp.json();
+            if (Array.isArray(data) && data.length > 0) {
+                return data;
+            }
+        } catch (err) {
+            // جرب النقطة البديلة التالية
+        }
+    }
+    console.error(`All Binance endpoints failed or returned 451 for ${sym}`);
+    return null;
+}
+
 let isPolling = false;
 async function pollAllSymbols() {
     if (isPolling) return;
@@ -265,16 +295,9 @@ async function pollAllSymbols() {
     try {
         const syms = Object.keys(PAPER_TARGETS);
         await Promise.all(syms.map(async (sym) => {
-            const resp = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=2`);
-            if (!resp.ok) {
-                console.error(`Binance HTTP ${resp.status} for ${sym}`);
-                return;
-            }
-            const data = await resp.json();
-            if (Array.isArray(data) && data.length > 0) {
+            const data = await fetchKlinesWithFallback(sym);
+            if (data) {
                 processSymbolTick(sym, data[data.length - 1]);
-            } else {
-                console.error(`Unexpected Binance payload for ${sym}:`, JSON.stringify(data).slice(0, 120));
             }
         }));
     } catch (err) {
