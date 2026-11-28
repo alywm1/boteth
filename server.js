@@ -203,7 +203,8 @@ function processSymbolTick(sym, currKline) {
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
     const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
 
-    if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && buyHigherThanSell && currPrice > 0 && !isNearHourEnd) {
+    // دخول عند كسر الافتتاح ثم اختراقه صعوداً حتى لو كان حجم الشراء أقل من البيع
+    if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
         watcher.armedForReclaim = false;
         watcher.cycleCount += 1;
         watcher.lastSkipReason = null;
@@ -230,11 +231,10 @@ function processSymbolTick(sym, currKline) {
             realizedPnl: null
         });
         changed = true;
-        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice})`);
+        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, buy>sell: ${buyHigherThanSell})`);
     } else if (reclaimedOpenAbove && !hasOpenTradeForSymbol) {
         const reasons = [];
         if (!watcher.armedForReclaim) reasons.push('not_armed');
-        if (!buyHigherThanSell) reasons.push('sell>=buy');
         if (isNearHourEnd) reasons.push('near_hour_end');
         watcher.lastSkipReason = reasons.join(',');
     }
