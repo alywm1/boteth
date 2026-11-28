@@ -130,9 +130,6 @@ function processSymbolTick(sym, currKline) {
     const belowOpenNow = currPrice < openPrice;
     if (actualLow < openPrice || belowOpenNow) {
         watcher.dippedBelowOpen = true;
-    }
-
-    if (watcher.dippedBelowOpen && belowOpenNow) {
         watcher.armedForReclaim = true;
     }
 
