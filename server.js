@@ -1,4 +1,5 @@
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
@@ -6,8 +7,9 @@ const PORT = process.env.PORT || 3000;
 const STATE_FILE = path.join(__dirname, 'radar_state.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
 const POLL_MS = 1000;
-const STARTUP_GRACE_MS = 15000; // 15 ثانية بعد الإقلاع / إعادة البناء لتجنب الدخول الفوري العشوائي
-const SERVER_BOOT_TIME = Date.now();
+const WAKE_GRACE_MS = 20000; // 20 ثانية سماح بعد التشغيل أو الاستيقاظ
+const GAP_THRESHOLD_MS = 5000;
+const SELF_PING_MS = 10 * 60 * 1000; // نبضة إبقاء حية كل 10 دقائق
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -28,6 +30,9 @@ const DEFAULT_SETTINGS = {
     closeAtHourEnd: true
 };
 
+let lastPollAt = Date.now();
+let graceUntil = Date.now() + WAKE_GRACE_MS;
+
 function getUtcDayKey() {
     return new Date().toISOString().slice(0, 10);
 }
@@ -39,9 +44,9 @@ function createFreshState(settings = DEFAULT_SETTINGS) {
         settings: Object.assign({}, DEFAULT_SETTINGS, settings),
         prices: { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null },
         watchers: {
-            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
-            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
-            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null }
+            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
+            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
+            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null }
         }
     };
 }
@@ -116,6 +121,7 @@ function processSymbolTick(sym, currKline) {
         state.watchers[sym] = {
             hourOpenTime: null,
             dippedBelowOpen: false,
+            liveDippedBelowOpen: false,
             armedForReclaim: false,
             buyDominant: false,
             cycleCount: 0,
@@ -128,25 +134,29 @@ function processSymbolTick(sym, currKline) {
     if (watcher.hourOpenTime !== hourOpenTime) {
         watcher.hourOpenTime = hourOpenTime;
         watcher.dippedBelowOpen = false;
+        watcher.liveDippedBelowOpen = false;
         watcher.armedForReclaim = false;
         watcher.cycleCount = 0;
         watcher.lastSkipReason = null;
     }
 
-    const now = new Date();
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
     const isNearHourEnd = now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55;
-    const isInStartupGrace = (Date.now() - SERVER_BOOT_TIME) < STARTUP_GRACE_MS;
+    const isInGrace = nowMs < graceUntil;
     const settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
     const buyHigherThanSell = vols.buyVol > vols.sellVol;
     watcher.buyDominant = buyHigherThanSell;
 
     const belowOpenNow = currPrice < openPrice;
-    // لا نُسلّح الدخول المباشر أثناء فترة سماح الإقلاع إذا كان السعر حالياً فوق الافتتاح
-    if (!isInStartupGrace && (actualLow < openPrice || belowOpenNow)) {
+    if (actualLow < openPrice || belowOpenNow) {
         watcher.dippedBelowOpen = true;
+    }
+
+    // لا نُسلّح صفقة جديدة إلا بعد نزول فعلي تحت الافتتاح أثناء المراقبة الحية بعد انتهاء فترة السماح
+    if (!isInGrace && belowOpenNow) {
+        watcher.liveDippedBelowOpen = true;
         watcher.armedForReclaim = true;
-    } else if (isInStartupGrace && belowOpenNow) {
-        watcher.dippedBelowOpen = true;
     }
 
     let changed = false;
@@ -196,7 +206,8 @@ function processSymbolTick(sym, currKline) {
                 t.exitPrice = currPrice;
                 t.realizedPnl = Number(floatingPnl.toFixed(2));
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                watcher.armedForReclaim = !isInStartupGrace;
+                watcher.liveDippedBelowOpen = !isInGrace;
+                watcher.armedForReclaim = !isInGrace;
                 changed = true;
                 return;
             }
@@ -215,7 +226,7 @@ function processSymbolTick(sym, currKline) {
     });
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-    const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
+    const reclaimedOpenAbove = watcher.liveDippedBelowOpen && currPrice > openPrice;
 
     watcher.lastTickCheck = {
         time: now.toISOString(),
@@ -224,14 +235,16 @@ function processSymbolTick(sym, currKline) {
         actualHigh,
         currPrice,
         dippedBelowOpen: watcher.dippedBelowOpen,
+        liveDippedBelowOpen: watcher.liveDippedBelowOpen,
         armedForReclaim: watcher.armedForReclaim,
         reclaimedOpenAbove,
-        isInStartupGrace,
+        isInGrace,
         hasOpenTradeForSymbol
     };
 
-    if (!hasOpenTradeForSymbol && !isInStartupGrace && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
+    if (!hasOpenTradeForSymbol && !isInGrace && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
         watcher.armedForReclaim = false;
+        watcher.liveDippedBelowOpen = false;
         watcher.cycleCount += 1;
         watcher.lastSkipReason = null;
         const entryPrice = currPrice;
@@ -260,8 +273,8 @@ function processSymbolTick(sym, currKline) {
         console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, buy>sell: ${buyHigherThanSell})`);
     } else if (!hasOpenTradeForSymbol && currPrice > openPrice) {
         const reasons = [];
-        if (isInStartupGrace) reasons.push('startup_grace');
-        if (!watcher.dippedBelowOpen) reasons.push('never_dipped_below_open');
+        if (isInGrace) reasons.push('wake_grace');
+        if (!watcher.liveDippedBelowOpen) reasons.push('no_live_dip_below_open');
         if (!watcher.armedForReclaim) reasons.push('not_armed');
         if (isNearHourEnd) reasons.push('near_hour_end');
         if (reasons.length) watcher.lastSkipReason = reasons.join(',');
@@ -300,6 +313,18 @@ async function pollAllSymbols() {
     if (isPolling) return;
     isPolling = true;
     try {
+        const nowMs = Date.now();
+        if ((nowMs - lastPollAt) > GAP_THRESHOLD_MS) {
+            graceUntil = nowMs + WAKE_GRACE_MS;
+            Object.keys(state.watchers || {}).forEach(sym => {
+                if (state.watchers[sym]) {
+                    state.watchers[sym].liveDippedBelowOpen = false;
+                    state.watchers[sym].armedForReclaim = false;
+                }
+            });
+        }
+        lastPollAt = nowMs;
+
         const syms = Object.keys(PAPER_TARGETS);
         await Promise.all(syms.map(async (sym) => {
             const data = await fetchKlinesWithFallback(sym);
@@ -312,6 +337,18 @@ async function pollAllSymbols() {
     } finally {
         isPolling = false;
     }
+}
+
+function startKeepAlivePing() {
+    const publicUrl = process.env.RENDER_EXTERNAL_URL;
+    if (!publicUrl) return;
+    setInterval(() => {
+        try {
+            https.get(`${publicUrl}/api/radar`, (res) => {
+                res.resume();
+            }).on('error', () => {});
+        } catch (e) {}
+    }, SELF_PING_MS);
 }
 
 function sendJson(res, statusCode, payload) {
@@ -386,4 +423,5 @@ server.listen(PORT, () => {
     console.log(`Hour Radar Server running on http://localhost:${PORT}`);
     pollAllSymbols();
     setInterval(pollAllSymbols, POLL_MS);
+    startKeepAlivePing();
 });
