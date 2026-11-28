@@ -30,9 +30,9 @@ function createFreshState(settings = DEFAULT_SETTINGS) {
         settings: Object.assign({}, DEFAULT_SETTINGS, settings),
         prices: { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null },
         watchers: {
-            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 },
-            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 },
-            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 }
+            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null },
+            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null },
+            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null }
         }
     };
 }
@@ -109,7 +109,8 @@ function processSymbolTick(sym, currKline) {
             dippedBelowOpen: false,
             armedForReclaim: false,
             buyDominant: false,
-            cycleCount: 0
+            cycleCount: 0,
+            lastSkipReason: null
         };
     }
     const watcher = state.watchers[sym];
@@ -119,6 +120,7 @@ function processSymbolTick(sym, currKline) {
         watcher.dippedBelowOpen = false;
         watcher.armedForReclaim = false;
         watcher.cycleCount = 0;
+        watcher.lastSkipReason = null;
     }
 
     const now = new Date();
@@ -204,6 +206,7 @@ function processSymbolTick(sym, currKline) {
     if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && buyHigherThanSell && currPrice > 0 && !isNearHourEnd) {
         watcher.armedForReclaim = false;
         watcher.cycleCount += 1;
+        watcher.lastSkipReason = null;
         const entryPrice = currPrice;
         const targetPrice = entryPrice + (cfg.tpUsd / cfg.qty);
         state.trades.unshift({
@@ -227,6 +230,13 @@ function processSymbolTick(sym, currKline) {
             realizedPnl: null
         });
         changed = true;
+        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice})`);
+    } else if (reclaimedOpenAbove && !hasOpenTradeForSymbol) {
+        const reasons = [];
+        if (!watcher.armedForReclaim) reasons.push('not_armed');
+        if (!buyHigherThanSell) reasons.push('sell>=buy');
+        if (isNearHourEnd) reasons.push('near_hour_end');
+        watcher.lastSkipReason = reasons.join(',');
     }
 
     if (changed) {
@@ -242,9 +252,15 @@ async function pollAllSymbols() {
         const syms = Object.keys(PAPER_TARGETS);
         await Promise.all(syms.map(async (sym) => {
             const resp = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=2`);
+            if (!resp.ok) {
+                console.error(`Binance HTTP ${resp.status} for ${sym}`);
+                return;
+            }
             const data = await resp.json();
             if (Array.isArray(data) && data.length > 0) {
                 processSymbolTick(sym, data[data.length - 1]);
+            } else {
+                console.error(`Unexpected Binance payload for ${sym}:`, JSON.stringify(data).slice(0, 120));
             }
         }));
     } catch (err) {
