@@ -11,6 +11,7 @@ const WAKE_GRACE_MS = 20000;
 const GAP_THRESHOLD_MS = 5000;
 const SELF_PING_MS = 10 * 60 * 1000;
 const WS_RECONNECT_MS = 2000;
+const MAX_OPEN_SLIPPAGE_PCT = 0.0005; // 0.05% لتثبيت الدخول على سعر الافتتاح عند التلامس/الاختراق القريب
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -51,6 +52,13 @@ const symbolResistanceCache = {
     BTCUSDT: { hourOpenTime: null, firstRes: null },
     ETHUSDT: { hourOpenTime: null, firstRes: null },
     BNBUSDT: { hourOpenTime: null, firstRes: null }
+};
+
+// تخزين آخر شمعة ساعة لكل عملة لتحديثها لحظياً مع كل صفقة aggTrade
+const latestHourCandle = {
+    BTCUSDT: null,
+    ETHUSDT: null,
+    BNBUSDT: null
 };
 
 function getUtcDayKey() {
@@ -166,6 +174,34 @@ function noteTickGap() {
         });
     }
     lastPollAt = nowMs;
+}
+
+async function fetchKlinesWithFallback(sym, limit = 26) {
+    for (const baseUrl of BINANCE_ENDPOINTS) {
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 2000);
+            let resp;
+            try {
+                resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=${limit}`, { signal: controller.signal });
+            } finally {
+                clearTimeout(timer);
+            }
+            if (resp.status === 451 || resp.status === 403) {
+                continue;
+            }
+            if (!resp.ok) {
+                continue;
+            }
+            const data = await resp.json();
+            if (Array.isArray(data) && data.length > 0) {
+                return data;
+            }
+        } catch (err) {
+            // جرب النقطة البديلة التالية بسرعة
+        }
+    }
+    return null;
 }
 
 async function refreshResistanceForSymbol(sym, expectedHourOpenTime) {
@@ -328,7 +364,7 @@ function processSymbolTickData(sym, tick) {
     });
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-    const reclaimedOpenAbove = watcher.liveDippedBelowOpen && currPrice > openPrice;
+    const reclaimedOpenAbove = watcher.liveDippedBelowOpen && currPrice >= openPrice;
     const alreadyAtOrAboveFirstRes = settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance;
 
     watcher.lastTickCheck = {
@@ -351,8 +387,12 @@ function processSymbolTickData(sym, tick) {
         watcher.liveDippedBelowOpen = false;
         watcher.cycleCount += 1;
         watcher.lastSkipReason = null;
-        const entryPrice = currPrice;
+
+        // تثبيت سعر الدخول على سعر الافتتاح عند ملامسته أو اختراقه ضمن هامش 0.05%
+        const maxSlippage = openPrice * MAX_OPEN_SLIPPAGE_PCT;
+        const entryPrice = (currPrice - openPrice) <= maxSlippage ? openPrice : currPrice;
         const targetPrice = entryPrice + (cfg.tpUsd / cfg.qty);
+
         state.trades.unshift({
             id: `${sym}_${hourOpenTime}_${watcher.cycleCount}_${Date.now()}`,
             symbol: sym,
@@ -375,8 +415,8 @@ function processSymbolTickData(sym, tick) {
             realizedPnl: null
         });
         changed = true;
-        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, R1: ${firstResistance})`);
-    } else if (!hasOpenTradeForSymbol && currPrice > openPrice) {
+        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (live tick: ${currPrice}, open: ${openPrice}, R1: ${firstResistance})`);
+    } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
         const reasons = [];
         if (isInGrace) reasons.push('wake_grace');
         if (!watcher.liveDippedBelowOpen) reasons.push('no_live_dip_below_open');
@@ -404,42 +444,16 @@ function processSymbolKlines(sym, klines) {
             state.resistances[sym] = firstRes;
         }
     }
-    processSymbolTickData(sym, {
-        hourOpenTime: currKline[0],
-        openPrice: currKline[1],
-        actualHigh: currKline[2],
-        actualLow: currKline[3],
-        currPrice: currKline[4],
-        totalVol: currKline[5]
-    });
-}
-
-async function fetchKlinesWithFallback(sym, limit = 26) {
-    for (const baseUrl of BINANCE_ENDPOINTS) {
-        try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 2000);
-            let resp;
-            try {
-                resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=${limit}`, { signal: controller.signal });
-            } finally {
-                clearTimeout(timer);
-            }
-            if (resp.status === 451 || resp.status === 403) {
-                continue;
-            }
-            if (!resp.ok) {
-                continue;
-            }
-            const data = await resp.json();
-            if (Array.isArray(data) && data.length > 0) {
-                return data;
-            }
-        } catch (err) {
-            // جرب النقطة البديلة التالية بسرعة
-        }
-    }
-    return null;
+    const tickObj = {
+        hourOpenTime: Number(currKline[0]),
+        openPrice: parseFloat(currKline[1]),
+        actualHigh: parseFloat(currKline[2]),
+        actualLow: parseFloat(currKline[3]),
+        currPrice: parseFloat(currKline[4]),
+        totalVol: parseFloat(currKline[5])
+    };
+    latestHourCandle[sym] = Object.assign({}, tickObj);
+    processSymbolTickData(sym, tickObj);
 }
 
 let isPolling = false;
@@ -479,8 +493,9 @@ function connectBinanceWebSocket() {
     }
 
     const baseWs = BINANCE_WS_ENDPOINTS[wsEndpointIndex % BINANCE_WS_ENDPOINTS.length];
-    const streams = SYMBOLS.map(s => `${s.toLowerCase()}@kline_1h`).join('/');
-    const url = `${baseWs}?streams=${streams}`;
+    const klineStreams = SYMBOLS.map(s => `${s.toLowerCase()}@kline_1h`);
+    const tradeStreams = SYMBOLS.map(s => `${s.toLowerCase()}@aggTrade`);
+    const url = `${baseWs}?streams=${[...klineStreams, ...tradeStreams].join('/')}`;
 
     try {
         if (ws) {
@@ -494,7 +509,7 @@ function connectBinanceWebSocket() {
         socket.addEventListener('open', () => {
             wsReconnectTimer = null;
             lastWsMessageAt = Date.now();
-            console.log(`[WS] Connected to ${baseWs}`);
+            console.log(`[WS] Connected (kline_1h + aggTrade) to ${baseWs}`);
         });
 
         socket.addEventListener('message', (event) => {
@@ -502,19 +517,35 @@ function connectBinanceWebSocket() {
                 lastWsMessageAt = Date.now();
                 noteTickGap();
                 const msg = JSON.parse(event.data);
-                const k = msg && msg.data && msg.data.k;
-                if (!k || !k.s) return;
-                const sym = String(k.s).toUpperCase();
+                const data = msg && msg.data;
+                if (!data || !data.s) return;
+
+                const sym = String(data.s).toUpperCase();
                 if (!PAPER_TARGETS[sym]) return;
 
-                processSymbolTickData(sym, {
-                    hourOpenTime: k.t,
-                    openPrice: k.o,
-                    actualHigh: k.h,
-                    actualLow: k.l,
-                    currPrice: k.c,
-                    totalVol: k.v
-                });
+                if (data.e === 'kline' && data.k) {
+                    const k = data.k;
+                    latestHourCandle[sym] = {
+                        hourOpenTime: Number(k.t),
+                        openPrice: parseFloat(k.o),
+                        actualHigh: parseFloat(k.h),
+                        actualLow: parseFloat(k.l),
+                        currPrice: parseFloat(k.c),
+                        totalVol: parseFloat(k.v)
+                    };
+                    processSymbolTickData(sym, latestHourCandle[sym]);
+                    return;
+                }
+
+                if (data.e === 'aggTrade' && latestHourCandle[sym]) {
+                    const tradePrice = parseFloat(data.p);
+                    if (!Number.isFinite(tradePrice)) return;
+                    const c = latestHourCandle[sym];
+                    c.currPrice = tradePrice;
+                    if (tradePrice > c.actualHigh) c.actualHigh = tradePrice;
+                    if (tradePrice < c.actualLow) c.actualLow = tradePrice;
+                    processSymbolTickData(sym, c);
+                }
             } catch (e) {
                 // تجاهل رسائل غير صالحة
             }
