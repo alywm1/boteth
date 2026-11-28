@@ -5,9 +5,10 @@ const path = require('path');
 const PORT = process.env.PORT || 3000;
 const STATE_FILE = path.join(__dirname, 'radar_state.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
-const POLL_MS = 2000;
+const POLL_MS = 1000;
+const STARTUP_GRACE_MS = 15000; // 15 ثانية بعد الإقلاع / إعادة البناء لتجنب الدخول الفوري العشوائي
+const SERVER_BOOT_TIME = Date.now();
 
-// نقاط نهاية بيانات السوق العامة (تتجاوز حظر 451 على سيرفرات أمريكا)
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
     'https://api-gcp.binance.com',
@@ -134,14 +135,18 @@ function processSymbolTick(sym, currKline) {
 
     const now = new Date();
     const isNearHourEnd = now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55;
+    const isInStartupGrace = (Date.now() - SERVER_BOOT_TIME) < STARTUP_GRACE_MS;
     const settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
     const buyHigherThanSell = vols.buyVol > vols.sellVol;
     watcher.buyDominant = buyHigherThanSell;
 
     const belowOpenNow = currPrice < openPrice;
-    if (actualLow < openPrice || belowOpenNow) {
+    // لا نُسلّح الدخول المباشر أثناء فترة سماح الإقلاع إذا كان السعر حالياً فوق الافتتاح
+    if (!isInStartupGrace && (actualLow < openPrice || belowOpenNow)) {
         watcher.dippedBelowOpen = true;
         watcher.armedForReclaim = true;
+    } else if (isInStartupGrace && belowOpenNow) {
+        watcher.dippedBelowOpen = true;
     }
 
     let changed = false;
@@ -191,7 +196,7 @@ function processSymbolTick(sym, currKline) {
                 t.exitPrice = currPrice;
                 t.realizedPnl = Number(floatingPnl.toFixed(2));
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                watcher.armedForReclaim = true;
+                watcher.armedForReclaim = !isInStartupGrace;
                 changed = true;
                 return;
             }
@@ -210,7 +215,7 @@ function processSymbolTick(sym, currKline) {
     });
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-    const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice >= openPrice;
+    const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
 
     watcher.lastTickCheck = {
         time: now.toISOString(),
@@ -221,10 +226,11 @@ function processSymbolTick(sym, currKline) {
         dippedBelowOpen: watcher.dippedBelowOpen,
         armedForReclaim: watcher.armedForReclaim,
         reclaimedOpenAbove,
+        isInStartupGrace,
         hasOpenTradeForSymbol
     };
 
-    if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
+    if (!hasOpenTradeForSymbol && !isInStartupGrace && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
         watcher.armedForReclaim = false;
         watcher.cycleCount += 1;
         watcher.lastSkipReason = null;
@@ -252,8 +258,9 @@ function processSymbolTick(sym, currKline) {
         });
         changed = true;
         console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, buy>sell: ${buyHigherThanSell})`);
-    } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
+    } else if (!hasOpenTradeForSymbol && currPrice > openPrice) {
         const reasons = [];
+        if (isInStartupGrace) reasons.push('startup_grace');
         if (!watcher.dippedBelowOpen) reasons.push('never_dipped_below_open');
         if (!watcher.armedForReclaim) reasons.push('not_armed');
         if (isNearHourEnd) reasons.push('near_hour_end');
