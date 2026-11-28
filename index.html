@@ -20,7 +20,7 @@
             </div>
             <div class="text-left">
                 <span id="hour-countdown" class="text-xs font-mono bg-[#0b0e11] px-3 py-1.5 rounded-lg text-yellow-400 border border-[#2b313a] inline-block">--:--</span>
-                <div id="mode-badge" class="text-[10px] text-emerald-400 mt-1">تحديث تلقائي كل 2 ثانية • وضع محلي</div>
+                <div id="mode-badge" class="text-[10px] text-emerald-400 mt-1">تحديث تلقائي كل 1 ثانية • وضع محلي</div>
             </div>
         </div>
 
@@ -269,7 +269,10 @@
     </div>
 
     <script>
-        const AUTO_INTERVAL_MS = 2000;
+        const AUTO_INTERVAL_MS = 1000;
+        const FETCH_TIMEOUT_MS = 5000;
+        const STARTUP_GRACE_MS = 15000;
+        const CLIENT_BOOT_TIME = Date.now();
         const SERVER_API_URL = '/api/radar'; // أو https://your-server-domain/api/radar أو '' للعمل محلياً
         const PAPER_TARGETS = {
             BTCUSDT: { label: 'BTC', qty: 1, tpUsd: 200 },
@@ -280,6 +283,9 @@
         const DEFAULT_SETTINGS = { trailGuard: true, rebreakGuard: true, closeAtHourEnd: true };
 
         let isFetching = false;
+        let loopTimer = null;
+        let clockTimer = null;
+        let resumeTimer = null;
         let activeHourStartTime = null;
         let seenDipBelowOpen = false;
         let seenBreakAboveOpen = false;
@@ -294,6 +300,17 @@
             BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 }
         };
         const latestBotPrices = { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null };
+
+        async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+            const controller = new AbortController();
+            const timerId = setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                const merged = Object.assign({}, options, { signal: controller.signal });
+                return await fetch(url, merged);
+            } finally {
+                clearTimeout(timerId);
+            }
+        }
 
         function getUtcDayKey() {
             return new Date().toISOString().slice(0, 10);
@@ -380,11 +397,11 @@
         async function syncWithServer(action = 'tick') {
             const badge = document.getElementById('mode-badge');
             if (!SERVER_API_URL) {
-                badge.innerText = 'تحديث تلقائي كل 2 ثانية • وضع محلي';
+                badge.innerText = 'تحديث تلقائي كل 1 ثانية • وضع محلي';
                 return;
             }
             try {
-                const resp = await fetch(SERVER_API_URL, {
+                const resp = await fetchWithTimeout(SERVER_API_URL, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -394,7 +411,7 @@
                         trades: paperState.trades,
                         prices: latestBotPrices
                     })
-                });
+                }, FETCH_TIMEOUT_MS);
                 if (!resp.ok) throw new Error('Server sync failed');
                 const serverData = await resp.json();
                 if (serverData && Array.isArray(serverData.trades)) {
@@ -412,9 +429,9 @@
                     savePaperState(paperState);
                     renderPaperTrades();
                 }
-                badge.innerText = 'تحديث تلقائي كل 2 ثانية • متصل بالسيرفر';
+                badge.innerText = 'تحديث تلقائي كل 1 ثانية • متصل بالسيرفر';
             } catch (e) {
-                badge.innerText = 'تحديث تلقائي كل 2 ثانية • احتياطي محلي';
+                badge.innerText = 'تحديث تلقائي كل 1 ثانية • احتياطي محلي';
             }
         }
 
@@ -440,14 +457,17 @@
 
             const now = new Date();
             const isNearHourEnd = now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55;
+            const isInStartupGrace = (Date.now() - CLIENT_BOOT_TIME) < STARTUP_GRACE_MS;
             const settings = Object.assign({}, DEFAULT_SETTINGS, paperState.settings || {});
             const buyHigherThanSell = buyVol > sellVol;
             watcher.buyDominant = buyHigherThanSell;
 
             const belowOpenNow = currPrice < openPrice;
-            if (actualLow < openPrice || belowOpenNow) {
+            if (!isInStartupGrace && (actualLow < openPrice || belowOpenNow)) {
                 watcher.dippedBelowOpen = true;
                 watcher.armedForReclaim = true;
+            } else if (isInStartupGrace && belowOpenNow) {
+                watcher.dippedBelowOpen = true;
             }
 
             let changed = false;
@@ -475,7 +495,7 @@
                         return;
                     }
 
-                    // 2) حماية الربح: إذا تراجع الربح إلى 50% من أعلى قمة وصلتها الصفقة (مثل 1$ -> 0.5$ أو 7$ -> 3.5$)
+                    // 2) حماية الربح: إذا تراجع الربح إلى 50% من أعلى قمة وصلتها الصفقة
                     if (settings.trailGuard && t.peakPnl > 0 && floatingPnl > 0) {
                         const halfPeakFloor = t.peakPnl * 0.5;
                         if (floatingPnl <= halfPeakFloor) {
@@ -497,7 +517,7 @@
                         t.exitPrice = currPrice;
                         t.realizedPnl = Number(floatingPnl.toFixed(2));
                         t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                        watcher.armedForReclaim = true;
+                        watcher.armedForReclaim = !isInStartupGrace;
                         changed = true;
                         return;
                     }
@@ -517,7 +537,7 @@
             const hasOpenTradeForSymbol = paperState.trades.some(t => t.symbol === sym && t.status === 'OPEN');
             const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
 
-            if (!hasOpenTradeForSymbol && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
+            if (!hasOpenTradeForSymbol && !isInStartupGrace && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
                 watcher.armedForReclaim = false;
                 watcher.cycleCount += 1;
                 const entryPrice = currPrice;
@@ -637,18 +657,20 @@
         }
 
         async function pollTrackedBots(primarySym, primaryKlinePack) {
+            if (document.hidden) return;
             if (SERVER_API_URL) {
                 await syncWithServer('tick');
                 return;
             }
             const targets = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT'];
             await Promise.all(targets.map(async (sym) => {
+                if (document.hidden) return;
                 try {
                     let data;
                     if (sym === primarySym && primaryKlinePack) {
                         data = primaryKlinePack;
                     } else {
-                        const r = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=2`);
+                        const r = await fetchWithTimeout(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=2`, {}, FETCH_TIMEOUT_MS);
                         data = await r.json();
                     }
                     if (!Array.isArray(data) || data.length < 1) return;
@@ -661,10 +683,10 @@
                     const vols = calcCandleVolumesV5(curr);
                     processBotForSymbol(sym, hourOpenTime, openPrice, actualHigh, actualLow, currPrice, vols.buyVol, vols.sellVol);
                 } catch (e) {
-                    console.error(e);
+                    if (e.name !== 'AbortError') console.error(e);
                 }
             }));
-            renderPaperTrades();
+            if (!document.hidden) renderPaperTrades();
         }
 
         function resetHourState(hourOpenTime) {
@@ -685,6 +707,7 @@
         }
 
         function updateHourClocks() {
+            if (document.hidden) return;
             const now = new Date();
             const elapsedMin = now.getUTCMinutes();
             const remSec = 3600 - (elapsedMin * 60 + now.getUTCSeconds());
@@ -694,9 +717,6 @@
             document.getElementById('hour-countdown').innerText = `باقي: ${m}:${s}`;
             document.getElementById('elapsed-info').innerText = `مر من الساعة: ${elapsedMin} دقيقة من 60`;
         }
-
-        setInterval(updateHourClocks, 1000);
-        updateHourClocks();
 
         function highlightZone(activeId) {
             ['zone-light', 'zone-mid', 'zone-deep'].forEach(id => {
@@ -842,15 +862,16 @@
         }
 
         async function calcHourReversal(forceReset = false) {
-            if (isFetching) return;
+            if (document.hidden || isFetching) return;
             isFetching = true;
 
             const rawSym = document.getElementById('symbol').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'BTC';
             const sym = rawSym.endsWith('USDT') ? rawSym : rawSym + 'USDT';
             try {
-                const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=26`);
+                const res = await fetchWithTimeout(`https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1h&limit=26`, {}, FETCH_TIMEOUT_MS);
                 const data = await res.json();
                 if (!Array.isArray(data) || data.length < 5) throw new Error();
+                if (document.hidden) return;
 
                 const curr = data[data.length - 1];
                 const prev = data[data.length - 2];
@@ -869,6 +890,7 @@
                 const prevHigh = parseFloat(prev[2]);
 
                 await pollTrackedBots(sym, data);
+                if (document.hidden) return;
 
                 const currVols = calcCandleVolumesV5(curr);
                 const hourTotalVol = currVols.buyVol + currVols.sellVol;
@@ -1087,17 +1109,60 @@
                     pathReason.innerText = "السعر متماسك؛ إذا كسر القاع المبكر للأسفل فانتقل لمتابعة القاع المتوسط.";
                 }
             } catch (e) {
-                console.error(e);
+                if (e.name !== 'AbortError') console.error(e);
             } finally {
                 isFetching = false;
             }
         }
 
+        function stopAutoLoop() {
+            if (resumeTimer) {
+                clearTimeout(resumeTimer);
+                resumeTimer = null;
+            }
+            if (loopTimer) {
+                clearInterval(loopTimer);
+                loopTimer = null;
+            }
+            if (clockTimer) {
+                clearInterval(clockTimer);
+                clockTimer = null;
+            }
+            isFetching = false;
+        }
+
+        function startAutoLoop(immediate = true) {
+            stopAutoLoop();
+            if (document.hidden) return;
+            updateHourClocks();
+            clockTimer = setInterval(updateHourClocks, 1000);
+            if (immediate) calcHourReversal(false);
+            loopTimer = setInterval(() => {
+                if (!document.hidden) calcHourReversal(false);
+            }, AUTO_INTERVAL_MS);
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                stopAutoLoop();
+            } else {
+                resumeTimer = setTimeout(() => startAutoLoop(true), 400);
+            }
+        });
+
+        window.addEventListener('pagehide', () => {
+            stopAutoLoop();
+        });
+
+        window.addEventListener('pageshow', () => {
+            resumeTimer = setTimeout(() => startAutoLoop(true), 400);
+        });
+
         window.onload = () => {
             syncExitControlsUI();
             renderPaperTrades();
             calcHourReversal(true);
-            setInterval(() => calcHourReversal(false), AUTO_INTERVAL_MS);
+            startAutoLoop(false);
         };
     </script>
 </body>
