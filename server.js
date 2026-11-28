@@ -6,7 +6,8 @@ const path = require('path');
 const PORT = process.env.PORT || 3000;
 const STATE_FILE = path.join(__dirname, 'radar_state.json');
 const HTML_FILE = path.join(__dirname, 'index.html');
-const POLL_MS = 1000;
+const POLL_MS = 250; // فحص سريع جداً كل ربع ثانية
+const FETCH_TIMEOUT_MS = 1500;
 const WAKE_GRACE_MS = 20000;
 const GAP_THRESHOLD_MS = 5000;
 const SELF_PING_MS = 10 * 60 * 1000;
@@ -162,20 +163,19 @@ function processSymbolTick(sym, currKline) {
 
     state.trades.forEach(t => {
         if (t.symbol === sym && t.status === 'OPEN') {
-            const peakPrice = Math.max(currPrice, actualHigh);
             const floatingPnl = (currPrice - t.entryPrice) * t.qty;
-            const maxFloatingPnl = (peakPrice - t.entryPrice) * t.qty;
 
-            if (typeof t.peakPnl !== 'number' || maxFloatingPnl > t.peakPnl) {
-                t.peakPnl = maxFloatingPnl;
+            // تحديث أعلى ربح فعلي وصلته الصفقة
+            if (typeof t.peakPnl !== 'number' || floatingPnl > t.peakPnl) {
+                t.peakPnl = floatingPnl;
                 changed = true;
             }
 
             // 1) إغلاق فوري عند تحقيق الهدف الكامل
-            if (maxFloatingPnl >= t.tpUsd || floatingPnl >= t.tpUsd) {
+            if (floatingPnl >= t.tpUsd) {
                 t.status = 'CLOSED';
                 t.closeReason = 'هدف كامل';
-                t.exitPrice = peakPrice >= t.targetPrice ? t.targetPrice : currPrice;
+                t.exitPrice = currPrice;
                 t.realizedPnl = cfg.tpUsd;
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
                 watcher.armedForReclaim = false;
@@ -183,12 +183,12 @@ function processSymbolTick(sym, currKline) {
                 return;
             }
 
-            // 2) حماية الربح: إذا تراجع الربح إلى 50% من أعلى قمة وصلتها الصفقة
+            // 2) إغلاق تلقائي فوري إذا تراجع الربح إلى 50% من أعلى ربح وصلته الصفقة
             if (settings.trailGuard && t.peakPnl > 0) {
-                const halfPeakFloor = Number((t.peakPnl * 0.5).toFixed(2));
-                if (floatingPnl <= halfPeakFloor) {
+                const halfTarget = t.peakPnl * 0.5;
+                if (floatingPnl <= halfTarget) {
                     t.status = 'CLOSED';
-                    t.closeReason = `حماية ربح 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfPeakFloor.toFixed(2)})`;
+                    t.closeReason = `إغلاق 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfTarget.toFixed(2)})`;
                     t.exitPrice = currPrice;
                     t.realizedPnl = Number(floatingPnl.toFixed(2));
                     t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
@@ -287,12 +287,18 @@ function processSymbolTick(sym, currKline) {
 async function fetchKlinesWithFallback(sym) {
     for (const baseUrl of BINANCE_ENDPOINTS) {
         try {
-            const resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=2`);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+            let resp;
+            try {
+                resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=2`, { signal: controller.signal });
+            } finally {
+                clearTimeout(timer);
+            }
             if (resp.status === 451 || resp.status === 403) {
                 continue;
             }
             if (!resp.ok) {
-                console.error(`Binance HTTP ${resp.status} from ${baseUrl} for ${sym}`);
                 continue;
             }
             const data = await resp.json();
@@ -300,10 +306,9 @@ async function fetchKlinesWithFallback(sym) {
                 return data;
             }
         } catch (err) {
-            // جرب النقطة البديلة التالية
+            // جرب النقطة البديلة التالية بسرعة
         }
     }
-    console.error(`All Binance endpoints failed or returned 451 for ${sym}`);
     return null;
 }
 
