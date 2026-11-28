@@ -35,7 +35,8 @@ const SYMBOLS = Object.keys(PAPER_TARGETS);
 const DEFAULT_SETTINGS = {
     trailGuard: true,
     rebreakGuard: true,
-    closeAtHourEnd: true
+    closeAtHourEnd: true,
+    closeAtFirstRes: true
 };
 
 let lastPollAt = Date.now();
@@ -44,6 +45,13 @@ let ws = null;
 let wsEndpointIndex = 0;
 let wsReconnectTimer = null;
 let lastWsMessageAt = 0;
+
+// تخزين مستويات المقاومة المحسوبة لكل عملة في الساعة الحالية
+const symbolResistanceCache = {
+    BTCUSDT: { hourOpenTime: null, firstRes: null },
+    ETHUSDT: { hourOpenTime: null, firstRes: null },
+    BNBUSDT: { hourOpenTime: null, firstRes: null }
+};
 
 function getUtcDayKey() {
     return new Date().toISOString().slice(0, 10);
@@ -55,6 +63,7 @@ function createFreshState(settings = DEFAULT_SETTINGS) {
         trades: [],
         settings: Object.assign({}, DEFAULT_SETTINGS, settings),
         prices: { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null },
+        resistances: { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null },
         watchers: {
             BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
             ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
@@ -73,6 +82,7 @@ function loadState() {
                     dayKey: today,
                     settings: Object.assign({}, DEFAULT_SETTINGS, raw.settings || {}),
                     prices: Object.assign({ BTCUSDT: null, ETHUSDT: null, BNBUSDT: null }, raw.prices || {}),
+                    resistances: Object.assign({ BTCUSDT: null, ETHUSDT: null, BNBUSDT: null }, raw.resistances || {}),
                     watchers: Object.assign(createFreshState().watchers, raw.watchers || {})
                 });
             }
@@ -115,8 +125,33 @@ function calcCandleVolumesFromValues(open, high, low, close, totalVol) {
     return { totalVol: vol, buyVol, sellVol };
 }
 
-function calcCandleVolumesV5(c) {
-    return calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5]);
+function calcFirstResistanceFromHistory(klines) {
+    if (!Array.isArray(klines) || klines.length < 5) return null;
+    const curr = klines[klines.length - 1];
+    const closed = klines.slice(0, -1);
+    const openPrice = parseFloat(curr[1]);
+    if (!Number.isFinite(openPrice)) return null;
+
+    const bearPushes = [];
+    const allPushes = [];
+
+    closed.forEach(c => {
+        const o = parseFloat(c[1]);
+        const h = parseFloat(c[2]);
+        const close = parseFloat(c[4]);
+        const push = Math.max(0, h - o);
+        allPushes.push(push);
+        if (close < o) {
+            bearPushes.push(push);
+        }
+    });
+
+    const avgAllPush = allPushes.reduce((a, b) => a + b, 0) / Math.max(1, allPushes.length);
+    const avgBearPush = bearPushes.length
+        ? bearPushes.reduce((a, b) => a + b, 0) / bearPushes.length
+        : avgAllPush * 0.4;
+
+    return Number((openPrice + avgBearPush).toFixed(4));
 }
 
 function noteTickGap() {
@@ -131,6 +166,23 @@ function noteTickGap() {
         });
     }
     lastPollAt = nowMs;
+}
+
+async function refreshResistanceForSymbol(sym, expectedHourOpenTime) {
+    const cache = symbolResistanceCache[sym];
+    if (cache && cache.hourOpenTime === expectedHourOpenTime && Number.isFinite(cache.firstRes)) {
+        return cache.firstRes;
+    }
+    const data = await fetchKlinesWithFallback(sym, 26);
+    if (!data || data.length < 5) return cache ? cache.firstRes : null;
+    const curr = data[data.length - 1];
+    const hourOpenTime = Number(curr[0]);
+    const firstRes = calcFirstResistanceFromHistory(data);
+    if (Number.isFinite(firstRes)) {
+        symbolResistanceCache[sym] = { hourOpenTime, firstRes };
+        state.resistances[sym] = firstRes;
+    }
+    return firstRes;
 }
 
 function processSymbolTickData(sym, tick) {
@@ -148,6 +200,15 @@ function processSymbolTickData(sym, tick) {
     const vols = calcCandleVolumesFromValues(openPrice, actualHigh, actualLow, currPrice, tick.totalVol);
 
     state.prices[sym] = currPrice;
+
+    // تحديث المقاومة الأولى تلقائياً إذا تغيرت الساعة ولم تُحسب بعد
+    const resCache = symbolResistanceCache[sym];
+    if (!resCache || resCache.hourOpenTime !== hourOpenTime || !Number.isFinite(resCache.firstRes)) {
+        refreshResistanceForSymbol(sym, hourOpenTime).catch(() => {});
+    }
+    const firstResistance = (resCache && resCache.hourOpenTime === hourOpenTime && Number.isFinite(resCache.firstRes))
+        ? resCache.firstRes
+        : state.resistances[sym];
 
     if (!state.watchers[sym]) {
         state.watchers[sym] = {
@@ -213,7 +274,19 @@ function processSymbolTickData(sym, tick) {
                 return;
             }
 
-            // 2) إغلاق تلقائي فوري إذا تراجع الربح إلى 50% من أعلى ربح وصلته الصفقة
+            // 2) إغلاق تلقائي فوري عند وصول السعر إلى أول مقاومة في الساعة الحالية
+            if (settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance) {
+                t.status = 'CLOSED';
+                t.closeReason = `وصول المقاومة الأولى ($${Number(firstResistance).toFixed(2)})`;
+                t.exitPrice = currPrice;
+                t.realizedPnl = Number(floatingPnl.toFixed(2));
+                t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+                watcher.armedForReclaim = false;
+                changed = true;
+                return;
+            }
+
+            // 3) إغلاق تلقائي فوري إذا تراجع الربح إلى 50% من أعلى ربح وصلته الصفقة
             if (settings.trailGuard && t.peakPnl > 0) {
                 const halfTarget = t.peakPnl * 0.5;
                 if (floatingPnl <= halfTarget) {
@@ -228,7 +301,7 @@ function processSymbolTickData(sym, tick) {
                 }
             }
 
-            // 3) حماية عند التراجع تحت افتتاح الساعة
+            // 4) حماية عند التراجع تحت افتتاح الساعة
             if (settings.rebreakGuard && belowOpenNow) {
                 t.status = 'CLOSED';
                 t.closeReason = 'تراجع تحت الافتتاح (حماية)';
@@ -241,7 +314,7 @@ function processSymbolTickData(sym, tick) {
                 return;
             }
 
-            // 4) إغلاق نهاية الساعة إذا كان مفعلاً
+            // 5) إغلاق نهاية الساعة إذا كان مفعلاً
             if (settings.closeAtHourEnd && isNearHourEnd) {
                 t.status = 'CLOSED';
                 t.closeReason = 'نهاية الساعة';
@@ -256,10 +329,12 @@ function processSymbolTickData(sym, tick) {
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
     const reclaimedOpenAbove = watcher.liveDippedBelowOpen && currPrice > openPrice;
+    const alreadyAtOrAboveFirstRes = settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance;
 
     watcher.lastTickCheck = {
         time: now.toISOString(),
         openPrice,
+        firstResistance,
         actualLow,
         actualHigh,
         currPrice,
@@ -271,7 +346,7 @@ function processSymbolTickData(sym, tick) {
         hasOpenTradeForSymbol
     };
 
-    if (!hasOpenTradeForSymbol && !isInGrace && watcher.armedForReclaim && reclaimedOpenAbove && currPrice > 0 && !isNearHourEnd) {
+    if (!hasOpenTradeForSymbol && !isInGrace && watcher.armedForReclaim && reclaimedOpenAbove && !alreadyAtOrAboveFirstRes && currPrice > 0 && !isNearHourEnd) {
         watcher.armedForReclaim = false;
         watcher.liveDippedBelowOpen = false;
         watcher.cycleCount += 1;
@@ -287,6 +362,7 @@ function processSymbolTickData(sym, tick) {
             cycle: watcher.cycleCount,
             hourOpenTime,
             openPrice,
+            firstResistance,
             entryPrice,
             targetPrice,
             tpUsd: cfg.tpUsd,
@@ -299,12 +375,13 @@ function processSymbolTickData(sym, tick) {
             realizedPnl: null
         });
         changed = true;
-        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, buy>sell: ${buyHigherThanSell})`);
+        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (open: ${openPrice}, R1: ${firstResistance})`);
     } else if (!hasOpenTradeForSymbol && currPrice > openPrice) {
         const reasons = [];
         if (isInGrace) reasons.push('wake_grace');
         if (!watcher.liveDippedBelowOpen) reasons.push('no_live_dip_below_open');
         if (!watcher.armedForReclaim) reasons.push('not_armed');
+        if (alreadyAtOrAboveFirstRes) reasons.push('at_or_above_first_res');
         if (isNearHourEnd) reasons.push('near_hour_end');
         if (reasons.length) watcher.lastSkipReason = reasons.join(',');
     }
@@ -314,8 +391,19 @@ function processSymbolTickData(sym, tick) {
     }
 }
 
-function processSymbolTick(sym, currKline) {
-    if (!Array.isArray(currKline) || currKline.length < 6) return;
+function processSymbolKlines(sym, klines) {
+    if (!Array.isArray(klines) || klines.length < 1) return;
+    const currKline = klines[klines.length - 1];
+    if (klines.length >= 5) {
+        const firstRes = calcFirstResistanceFromHistory(klines);
+        if (Number.isFinite(firstRes)) {
+            symbolResistanceCache[sym] = {
+                hourOpenTime: Number(currKline[0]),
+                firstRes
+            };
+            state.resistances[sym] = firstRes;
+        }
+    }
     processSymbolTickData(sym, {
         hourOpenTime: currKline[0],
         openPrice: currKline[1],
@@ -326,14 +414,14 @@ function processSymbolTick(sym, currKline) {
     });
 }
 
-async function fetchKlinesWithFallback(sym) {
+async function fetchKlinesWithFallback(sym, limit = 26) {
     for (const baseUrl of BINANCE_ENDPOINTS) {
         try {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 1500);
+            const timer = setTimeout(() => controller.abort(), 2000);
             let resp;
             try {
-                resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=2`, { signal: controller.signal });
+                resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=${limit}`, { signal: controller.signal });
             } finally {
                 clearTimeout(timer);
             }
@@ -364,9 +452,9 @@ async function pollAllSymbols(forceEvenIfWsActive = false) {
     try {
         noteTickGap();
         await Promise.all(SYMBOLS.map(async (sym) => {
-            const data = await fetchKlinesWithFallback(sym);
+            const data = await fetchKlinesWithFallback(sym, 26);
             if (data) {
-                processSymbolTick(sym, data[data.length - 1]);
+                processSymbolKlines(sym, data);
             }
         }));
     } catch (err) {
@@ -492,6 +580,7 @@ const server = http.createServer((req, res) => {
             trades: state.trades,
             settings: state.settings,
             prices: state.prices,
+            resistances: state.resistances,
             watchers: state.watchers
         });
     }
@@ -515,6 +604,7 @@ const server = http.createServer((req, res) => {
                     trades: state.trades,
                     settings: state.settings,
                     prices: state.prices,
+                    resistances: state.resistances,
                     watchers: state.watchers
                 });
             } catch (err) {
