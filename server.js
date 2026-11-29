@@ -12,9 +12,10 @@ const GAP_THRESHOLD_MS = 5000;
 const SELF_PING_MS = 10 * 60 * 1000;
 const WS_RECONNECT_MS = 2000;
 const MAX_OPEN_SLIPPAGE_PCT = 0.0005;
-const MAX_REENTRIES_PER_PERIOD = 1;
-const MAX_BTC_TRADES_PER_HOUR = 4;
 const COOLDOWN_MS = 60000;
+const CONFIRM_TICKS_REQUIRED = 2;
+const MAX_SYMBOL_PRICE_USD = 1.0;
+const MAX_TRADES_PER_PERIOD = 1;
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -28,9 +29,11 @@ const BINANCE_WS_ENDPOINTS = [
     'wss://stream.binance.com:9443/stream'
 ];
 
+// دخول واحد كحد أقصى يومياً لكل عملة (<= $1) بقيمة صفقة $1,000
 const PAPER_TARGETS = {
-    BTCUSDT: { label: 'BTC', timeframe: '1h', qty: 1, tpUsd: 200, minTrailPeakUsd: 25 },
-    ETHUSDT: { label: 'ETH', timeframe: '1d', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 }
+    DOGEUSDT: { label: 'DOGE', timeframe: '1d', notionalUsd: 1000, tpUsd: 70, minTrailPeakUsd: 15, maxPriceUsd: MAX_SYMBOL_PRICE_USD, maxTradesPerPeriod: MAX_TRADES_PER_PERIOD },
+    ADAUSDT: { label: 'ADA', timeframe: '1d', notionalUsd: 1000, tpUsd: 70, minTrailPeakUsd: 15, maxPriceUsd: MAX_SYMBOL_PRICE_USD, maxTradesPerPeriod: MAX_TRADES_PER_PERIOD },
+    TRXUSDT: { label: 'TRX', timeframe: '1d', notionalUsd: 1000, tpUsd: 70, minTrailPeakUsd: 15, maxPriceUsd: MAX_SYMBOL_PRICE_USD, maxTradesPerPeriod: MAX_TRADES_PER_PERIOD }
 };
 
 const SYMBOLS = Object.keys(PAPER_TARGETS);
@@ -49,15 +52,13 @@ let wsEndpointIndex = 0;
 let wsReconnectTimer = null;
 let lastWsMessageAt = 0;
 
-const symbolResistanceCache = {
-    BTCUSDT: { periodOpenTime: null, firstRes: null },
-    ETHUSDT: { periodOpenTime: null, firstRes: null }
-};
+const symbolResistanceCache = {};
+const latestPeriodCandle = {};
 
-const latestPeriodCandle = {
-    BTCUSDT: null,
-    ETHUSDT: null
-};
+SYMBOLS.forEach(s => {
+    symbolResistanceCache[s] = { periodOpenTime: null, firstRes: null };
+    latestPeriodCandle[s] = null;
+});
 
 function createFreshWatcher() {
     return {
@@ -66,6 +67,7 @@ function createFreshWatcher() {
         dippedBelowOpen: false,
         liveDippedBelowOpen: false,
         armedForReclaim: false,
+        reclaimConfirmTicks: 0,
         reentryHighPrice: null,
         reentryCount: 0,
         buyDominant: false,
@@ -80,17 +82,26 @@ function getUtcDayKey() {
     return new Date().toISOString().slice(0, 10);
 }
 
+function buildEmptyMap() {
+    const obj = {};
+    SYMBOLS.forEach(s => { obj[s] = null; });
+    return obj;
+}
+
+function buildEmptyWatchers() {
+    const obj = {};
+    SYMBOLS.forEach(s => { obj[s] = createFreshWatcher(); });
+    return obj;
+}
+
 function createFreshState(settings = DEFAULT_SETTINGS) {
     return {
         dayKey: getUtcDayKey(),
         trades: [],
         settings: Object.assign({}, DEFAULT_SETTINGS, settings),
-        prices: { BTCUSDT: null, ETHUSDT: null },
-        resistances: { BTCUSDT: null, ETHUSDT: null },
-        watchers: {
-            BTCUSDT: createFreshWatcher(),
-            ETHUSDT: createFreshWatcher()
-        }
+        prices: buildEmptyMap(),
+        resistances: buildEmptyMap(),
+        watchers: buildEmptyWatchers()
     };
 }
 
@@ -100,18 +111,18 @@ function loadState() {
         if (fs.existsSync(STATE_FILE)) {
             const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
             if (raw && raw.dayKey === today && Array.isArray(raw.trades)) {
-                const baseWatchers = createFreshState().watchers;
+                const baseWatchers = buildEmptyWatchers();
                 const mergedWatchers = {};
                 SYMBOLS.forEach(s => {
                     mergedWatchers[s] = Object.assign({}, baseWatchers[s], (raw.watchers && raw.watchers[s]) || {});
                 });
-                const filteredTrades = raw.trades.filter(t => t && t.symbol !== 'BNBUSDT' && t.label !== 'BNB');
+                const filteredTrades = raw.trades.filter(t => t && SYMBOLS.includes(t.symbol));
                 return Object.assign(createFreshState(raw.settings), raw, {
                     dayKey: today,
                     trades: filteredTrades,
                     settings: Object.assign({}, DEFAULT_SETTINGS, raw.settings || {}),
-                    prices: Object.assign({ BTCUSDT: null, ETHUSDT: null }, raw.prices || {}),
-                    resistances: Object.assign({ BTCUSDT: null, ETHUSDT: null }, raw.resistances || {}),
+                    prices: Object.assign(buildEmptyMap(), raw.prices || {}),
+                    resistances: Object.assign(buildEmptyMap(), raw.resistances || {}),
                     watchers: mergedWatchers
                 });
             }
@@ -180,7 +191,7 @@ function calcFirstResistanceFromHistory(klines) {
         ? bearPushes.reduce((a, b) => a + b, 0) / bearPushes.length
         : avgAllPush * 0.4;
 
-    return Number((openPrice + avgBearPush).toFixed(4));
+    return Number((openPrice + avgBearPush).toFixed(6));
 }
 
 function noteTickGap() {
@@ -191,6 +202,7 @@ function noteTickGap() {
             if (state.watchers[sym]) {
                 state.watchers[sym].liveDippedBelowOpen = false;
                 state.watchers[sym].armedForReclaim = false;
+                state.watchers[sym].reclaimConfirmTicks = 0;
                 state.watchers[sym].reentryHighPrice = null;
             }
         });
@@ -198,7 +210,7 @@ function noteTickGap() {
     lastPollAt = nowMs;
 }
 
-async function fetchKlinesWithFallback(sym, interval = '1h', limit = 26) {
+async function fetchKlinesWithFallback(sym, interval = '1d', limit = 26) {
     for (const baseUrl of BINANCE_ENDPOINTS) {
         try {
             const controller = new AbortController();
@@ -250,16 +262,14 @@ function processSymbolTickData(sym, tick) {
     const cfg = PAPER_TARGETS[sym];
     if (!cfg || !tick) return;
 
-    const isDaily = cfg.timeframe === '1d';
     const periodOpenTime = Number(tick.periodOpenTime);
     const openPrice = parseFloat(tick.openPrice);
     const actualHigh = parseFloat(tick.actualHigh);
     const actualLow = parseFloat(tick.actualLow);
     const currPrice = parseFloat(tick.currPrice);
-    if (!Number.isFinite(currPrice) || !Number.isFinite(openPrice)) return;
+    if (!Number.isFinite(currPrice) || !Number.isFinite(openPrice) || currPrice <= 0) return;
 
     const vols = calcCandleVolumesFromValues(openPrice, actualHigh, actualLow, currPrice, tick.totalVol);
-
     state.prices[sym] = currPrice;
 
     const resCache = symbolResistanceCache[sym];
@@ -284,9 +294,7 @@ function processSymbolTickData(sym, tick) {
 
     const nowMs = Date.now();
     const now = new Date(nowMs);
-    const isNearPeriodEnd = isDaily
-        ? (now.getUTCHours() === 23 && now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55)
-        : (now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55);
+    const isNearPeriodEnd = (now.getUTCHours() === 23 && now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55);
     const isInGrace = nowMs < graceUntil;
     const settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
     const buyHigherThanSell = vols.buyVol > vols.sellVol;
@@ -298,11 +306,15 @@ function processSymbolTickData(sym, tick) {
     }
 
     if (belowOpenNow) {
-        w.reentryHighPrice = null;
+        w.reclaimConfirmTicks = 0;
         if (!isInGrace) {
             w.liveDippedBelowOpen = true;
             w.armedForReclaim = true;
         }
+    } else if (w.armedForReclaim && currPrice >= openPrice && buyHigherThanSell) {
+        w.reclaimConfirmTicks = (w.reclaimConfirmTicks || 0) + 1;
+    } else if (w.armedForReclaim && currPrice < openPrice) {
+        w.reclaimConfirmTicks = 0;
     }
 
     let changed = false;
@@ -329,14 +341,7 @@ function processSymbolTickData(sym, tick) {
             if (floatingPnl >= t.tpUsd) {
                 closeTrade(t, 'هدف كامل', cfg.tpUsd);
                 w.armedForReclaim = false;
-                w.reentryHighPrice = null;
-                return;
-            }
-
-            if (!isDaily && settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance) {
-                closeTrade(t, `وصول المقاومة الأولى ($${Number(firstResistance).toFixed(2)})`, floatingPnl);
-                w.armedForReclaim = false;
-                w.reentryHighPrice = null;
+                w.reclaimConfirmTicks = 0;
                 return;
             }
 
@@ -344,42 +349,41 @@ function processSymbolTickData(sym, tick) {
             if (settings.trailGuard && t.peakPnl >= minTrailPeak && t.peakPnl > 0) {
                 const halfTarget = t.peakPnl * 0.5;
                 if (floatingPnl <= halfTarget) {
-                    const highReachedPrice = Math.max(currPrice, t.entryPrice + (t.peakPnl / t.qty));
-                    closeTrade(t, `إغلاق 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfTarget.toFixed(2)})`, floatingPnl);
+                    closeTrade(t, `حماية 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfTarget.toFixed(2)})`, floatingPnl);
                     w.armedForReclaim = false;
-                    if (!isDaily && !belowOpenNow && !isInGrace && w.reentryCount < MAX_REENTRIES_PER_PERIOD) {
-                        w.reentryHighPrice = Math.max(w.reentryHighPrice || 0, highReachedPrice);
-                    }
+                    w.reclaimConfirmTicks = 0;
                     return;
                 }
             }
 
             if (settings.rebreakGuard && belowOpenNow) {
-                closeTrade(t, isDaily ? 'تراجع تحت الافتتاح اليومي (حماية)' : 'تراجع تحت الافتتاح (حماية)', floatingPnl);
-                w.reentryHighPrice = null;
-                w.liveDippedBelowOpen = !isInGrace;
-                w.armedForReclaim = !isInGrace;
+                closeTrade(t, 'تراجع تحت افتتاح اليوم (حماية)', floatingPnl);
+                w.reclaimConfirmTicks = 0;
+                w.armedForReclaim = false;
                 return;
             }
 
             if (settings.closeAtHourEnd && isNearPeriodEnd) {
-                closeTrade(t, isDaily ? 'نهاية اليوم' : 'نهاية الساعة', floatingPnl);
+                closeTrade(t, 'نهاية اليوم', floatingPnl);
                 w.armedForReclaim = false;
-                w.reentryHighPrice = null;
+                w.reclaimConfirmTicks = 0;
             }
         }
     });
 
+    const maxTradesCap = cfg.maxTradesPerPeriod || MAX_TRADES_PER_PERIOD;
+    const underPeriodTradeCap = (w.cycleCount || 0) < maxTradesCap;
+    const isSmallCapEligible = !cfg.maxPriceUsd || currPrice <= cfg.maxPriceUsd;
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-    const reclaimedOpenAbove = w.liveDippedBelowOpen && currPrice >= openPrice;
-    const brokeReentryHigh = !isDaily && typeof w.reentryHighPrice === 'number' && w.reentryHighPrice > 0 && currPrice >= w.reentryHighPrice && currPrice > openPrice && buyHigherThanSell;
-    const alreadyAtOrAboveFirstRes = !isDaily && settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance;
-    const underPeriodTradeCap = isDaily || (w.cycleCount < MAX_BTC_TRADES_PER_HOUR);
+    const reclaimedOpenAbove = w.liveDippedBelowOpen && currPrice >= openPrice && buyHigherThanSell && ((w.reclaimConfirmTicks || 0) >= CONFIRM_TICKS_REQUIRED);
     const cooldownPassed = !w.lastCloseAt || ((nowMs - w.lastCloseAt) >= COOLDOWN_MS);
+    const canOpenFromReclaim = w.armedForReclaim && reclaimedOpenAbove;
 
     w.lastTickCheck = {
         time: now.toISOString(),
         timeframe: cfg.timeframe,
+        maxPriceUsd: cfg.maxPriceUsd,
+        isSmallCapEligible,
         openPrice,
         firstResistance,
         actualLow,
@@ -388,37 +392,27 @@ function processSymbolTickData(sym, tick) {
         dippedBelowOpen: w.dippedBelowOpen,
         liveDippedBelowOpen: w.liveDippedBelowOpen,
         armedForReclaim: w.armedForReclaim,
-        reentryHighPrice: w.reentryHighPrice,
-        reentryCount: w.reentryCount,
+        reclaimConfirmTicks: w.reclaimConfirmTicks,
         cycleCount: w.cycleCount,
+        maxTradesCap,
         underPeriodTradeCap,
         cooldownPassed,
         reclaimedOpenAbove,
-        brokeReentryHigh,
         isInGrace,
         hasOpenTradeForSymbol
     };
 
-    const canOpenFromReclaim = w.armedForReclaim && reclaimedOpenAbove;
-    const canOpenFromReentry = !isDaily && !w.armedForReclaim && brokeReentryHigh && w.reentryCount < MAX_REENTRIES_PER_PERIOD;
-
-    if (!hasOpenTradeForSymbol && !isInGrace && underPeriodTradeCap && cooldownPassed && (canOpenFromReclaim || canOpenFromReentry) && !alreadyAtOrAboveFirstRes && currPrice > 0 && !isNearPeriodEnd) {
-        const isReentry = canOpenFromReentry;
+    if (!hasOpenTradeForSymbol && !isInGrace && underPeriodTradeCap && isSmallCapEligible && cooldownPassed && canOpenFromReclaim && currPrice > 0 && !isNearPeriodEnd) {
         w.armedForReclaim = false;
+        w.reclaimConfirmTicks = 0;
         w.liveDippedBelowOpen = false;
-        if (isReentry) {
-            w.reentryHighPrice = null;
-            w.reentryCount += 1;
-        }
         w.cycleCount += 1;
         w.lastSkipReason = null;
 
-        let entryPrice = currPrice;
-        if (!isReentry) {
-            const maxSlippage = openPrice * MAX_OPEN_SLIPPAGE_PCT;
-            entryPrice = (currPrice - openPrice) <= maxSlippage ? openPrice : currPrice;
-        }
-        const targetPrice = entryPrice + (cfg.tpUsd / cfg.qty);
+        const maxSlippage = openPrice * MAX_OPEN_SLIPPAGE_PCT;
+        const entryPrice = ((currPrice - openPrice) <= maxSlippage) ? openPrice : currPrice;
+        const qty = Number((cfg.notionalUsd / entryPrice).toFixed(4));
+        const targetPrice = entryPrice + (cfg.tpUsd / qty);
 
         state.trades.unshift({
             id: `${sym}_${cfg.timeframe}_${periodOpenTime}_${w.cycleCount}_${Date.now()}`,
@@ -426,15 +420,17 @@ function processSymbolTickData(sym, tick) {
             label: cfg.label,
             timeframe: cfg.timeframe,
             side: 'LONG',
-            qty: cfg.qty,
+            notionalUsd: cfg.notionalUsd,
+            qty,
             cycle: w.cycleCount,
-            isReentry,
+            isReentry: false,
             periodOpenTime,
             openPrice,
             firstResistance,
             entryPrice,
             targetPrice,
             tpUsd: cfg.tpUsd,
+            minTrailPeakUsd: cfg.minTrailPeakUsd,
             peakPnl: 0,
             status: 'OPEN',
             closeReason: null,
@@ -444,15 +440,17 @@ function processSymbolTickData(sym, tick) {
             realizedPnl: null
         });
         changed = true;
-        console.log(`[OPEN:${cfg.timeframe}${isReentry ? ':REENTRY' : ''}] ${sym} cycle #${w.cycleCount} at ${entryPrice} (live tick: ${currPrice}, open: ${openPrice})`);
+        console.log(`[OPEN:1D:ONCE] ${sym} notional=$${cfg.notionalUsd} tp=$${cfg.tpUsd} trailMin=$${cfg.minTrailPeakUsd} at ${entryPrice}`);
     } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
         const reasons = [];
         if (isInGrace) reasons.push('wake_grace');
-        if (!underPeriodTradeCap) reasons.push('max_trades_reached');
+        if (!underPeriodTradeCap) reasons.push('daily_once_used');
+        if (!isSmallCapEligible) reasons.push('price_above_1usd');
         if (!cooldownPassed) reasons.push('cooldown_active');
-        if (!w.liveDippedBelowOpen && !w.reentryHighPrice) reasons.push('no_live_dip_below_open');
-        if (!w.armedForReclaim && !w.reentryHighPrice) reasons.push('not_armed');
-        if (alreadyAtOrAboveFirstRes) reasons.push('at_or_above_first_res');
+        if (!w.liveDippedBelowOpen) reasons.push('no_live_dip_below_open');
+        if (!w.armedForReclaim) reasons.push('not_armed');
+        if (w.armedForReclaim && w.reclaimConfirmTicks < CONFIRM_TICKS_REQUIRED) reasons.push('awaiting_confirm_ticks');
+        if (!buyHigherThanSell) reasons.push('bearish_flow');
         if (isNearPeriodEnd) reasons.push('near_period_end');
         if (reasons.length) w.lastSkipReason = reasons.join(',');
     }
@@ -541,7 +539,7 @@ function connectBinanceWebSocket() {
         socket.addEventListener('open', () => {
             wsReconnectTimer = null;
             lastWsMessageAt = Date.now();
-            console.log(`[WS] Connected (1h BTC + 1d ETH + aggTrade) to ${baseWs}`);
+            console.log(`[WS] Connected (1D small-caps <= $1 once/day + aggTrade) to ${baseWs}`);
         });
 
         socket.addEventListener('message', (event) => {
@@ -684,7 +682,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
-    console.log(`Hour Radar Server running on http://localhost:${PORT}`);
+    console.log(`Daily Small-Cap Radar Server (1 trade/day) running on http://localhost:${PORT}`);
     pollAllSymbols(true);
     connectBinanceWebSocket();
     setInterval(() => pollAllSymbols(false), FALLBACK_POLL_MS);
