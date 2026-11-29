@@ -12,7 +12,7 @@ const GAP_THRESHOLD_MS = 5000;
 const SELF_PING_MS = 10 * 60 * 1000;
 const WS_RECONNECT_MS = 2000;
 const MAX_OPEN_SLIPPAGE_PCT = 0.0005;
-const MAX_REENTRIES_PER_HOUR = 2;
+const MAX_REENTRIES_PER_PERIOD = 2;
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -27,9 +27,9 @@ const BINANCE_WS_ENDPOINTS = [
 ];
 
 const PAPER_TARGETS = {
-    BTCUSDT: { label: 'BTC', qty: 1, tpUsd: 200, minTrailPeakUsd: 15 },
-    ETHUSDT: { label: 'ETH', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 },
-    BNBUSDT: { label: 'BNB', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 }
+    BTCUSDT: { label: 'BTC', timeframe: '1h', qty: 1, tpUsd: 200, minTrailPeakUsd: 15 },
+    ETHUSDT: { label: 'ETH', timeframe: '1d', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 },
+    BNBUSDT: { label: 'BNB', timeframe: '1d', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 }
 };
 
 const SYMBOLS = Object.keys(PAPER_TARGETS);
@@ -49,12 +49,12 @@ let wsReconnectTimer = null;
 let lastWsMessageAt = 0;
 
 const symbolResistanceCache = {
-    BTCUSDT: { hourOpenTime: null, firstRes: null },
-    ETHUSDT: { hourOpenTime: null, firstRes: null },
-    BNBUSDT: { hourOpenTime: null, firstRes: null }
+    BTCUSDT: { periodOpenTime: null, firstRes: null },
+    ETHUSDT: { periodOpenTime: null, firstRes: null },
+    BNBUSDT: { periodOpenTime: null, firstRes: null }
 };
 
-const latestHourCandle = {
+const latestPeriodCandle = {
     BTCUSDT: null,
     ETHUSDT: null,
     BNBUSDT: null
@@ -62,7 +62,8 @@ const latestHourCandle = {
 
 function createFreshWatcher() {
     return {
-        hourOpenTime: null,
+        timeframe: null,
+        periodOpenTime: null,
         dippedBelowOpen: false,
         liveDippedBelowOpen: false,
         armedForReclaim: false,
@@ -196,14 +197,14 @@ function noteTickGap() {
     lastPollAt = nowMs;
 }
 
-async function fetchKlinesWithFallback(sym, limit = 26) {
+async function fetchKlinesWithFallback(sym, interval = '1h', limit = 26) {
     for (const baseUrl of BINANCE_ENDPOINTS) {
         try {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 2000);
             let resp;
             try {
-                resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=1h&limit=${limit}`, { signal: controller.signal });
+                resp = await fetch(`${baseUrl}/api/v3/klines?symbol=${sym}&interval=${interval}&limit=${limit}`, { signal: controller.signal });
             } finally {
                 clearTimeout(timer);
             }
@@ -224,18 +225,20 @@ async function fetchKlinesWithFallback(sym, limit = 26) {
     return null;
 }
 
-async function refreshResistanceForSymbol(sym, expectedHourOpenTime) {
+async function refreshResistanceForSymbol(sym, expectedOpenTime) {
+    const cfg = PAPER_TARGETS[sym];
+    if (!cfg) return null;
     const cache = symbolResistanceCache[sym];
-    if (cache && cache.hourOpenTime === expectedHourOpenTime && Number.isFinite(cache.firstRes)) {
+    if (cache && cache.periodOpenTime === expectedOpenTime && Number.isFinite(cache.firstRes)) {
         return cache.firstRes;
     }
-    const data = await fetchKlinesWithFallback(sym, 26);
+    const data = await fetchKlinesWithFallback(sym, cfg.timeframe, 26);
     if (!data || data.length < 5) return cache ? cache.firstRes : null;
     const curr = data[data.length - 1];
-    const hourOpenTime = Number(curr[0]);
+    const openTime = Number(curr[0]);
     const firstRes = calcFirstResistanceFromHistory(data);
     if (Number.isFinite(firstRes)) {
-        symbolResistanceCache[sym] = { hourOpenTime, firstRes };
+        symbolResistanceCache[sym] = { periodOpenTime: openTime, firstRes };
         state.resistances[sym] = firstRes;
     }
     return firstRes;
@@ -246,7 +249,8 @@ function processSymbolTickData(sym, tick) {
     const cfg = PAPER_TARGETS[sym];
     if (!cfg || !tick) return;
 
-    const hourOpenTime = Number(tick.hourOpenTime);
+    const isDaily = cfg.timeframe === '1d';
+    const periodOpenTime = Number(tick.periodOpenTime);
     const openPrice = parseFloat(tick.openPrice);
     const actualHigh = parseFloat(tick.actualHigh);
     const actualLow = parseFloat(tick.actualLow);
@@ -258,28 +262,30 @@ function processSymbolTickData(sym, tick) {
     state.prices[sym] = currPrice;
 
     const resCache = symbolResistanceCache[sym];
-    if (!resCache || resCache.hourOpenTime !== hourOpenTime || !Number.isFinite(resCache.firstRes)) {
-        refreshResistanceForSymbol(sym, hourOpenTime).catch(() => {});
+    if (!resCache || resCache.periodOpenTime !== periodOpenTime || !Number.isFinite(resCache.firstRes)) {
+        refreshResistanceForSymbol(sym, periodOpenTime).catch(() => {});
     }
-    const firstResistance = (resCache && resCache.hourOpenTime === hourOpenTime && Number.isFinite(resCache.firstRes))
+    const firstResistance = (resCache && resCache.periodOpenTime === periodOpenTime && Number.isFinite(resCache.firstRes))
         ? resCache.firstRes
         : state.resistances[sym];
 
     if (!state.watchers[sym]) {
         state.watchers[sym] = createFreshWatcher();
     }
-    const watcher = state.watchers[sym];
 
-    if (watcher.hourOpenTime !== hourOpenTime) {
+    if (state.watchers[sym].periodOpenTime !== periodOpenTime || state.watchers[sym].timeframe !== cfg.timeframe) {
         const freshW = createFreshWatcher();
-        freshW.hourOpenTime = hourOpenTime;
+        freshW.timeframe = cfg.timeframe;
+        freshW.periodOpenTime = periodOpenTime;
         state.watchers[sym] = freshW;
     }
     const w = state.watchers[sym];
 
     const nowMs = Date.now();
     const now = new Date(nowMs);
-    const isNearHourEnd = now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55;
+    const isNearPeriodEnd = isDaily
+        ? (now.getUTCHours() === 23 && now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55)
+        : (now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55);
     const isInGrace = nowMs < graceUntil;
     const settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
     const buyHigherThanSell = vols.buyVol > vols.sellVol;
@@ -291,7 +297,6 @@ function processSymbolTickData(sym, tick) {
     }
 
     if (belowOpenNow) {
-        // إذا هبط السعر تحت الافتتاح، نلغي انتظار اختراق القمة السابقة ونجهز للارتداد من الافتتاح
         w.reentryHighPrice = null;
         if (!isInGrace) {
             w.liveDippedBelowOpen = true;
@@ -323,8 +328,8 @@ function processSymbolTickData(sym, tick) {
                 return;
             }
 
-            // 2) إغلاق تلقائي فوري عند وصول السعر إلى أول مقاومة في الساعة الحالية
-            if (settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance) {
+            // 2) إغلاق تلقائي فوري عند وصول السعر إلى أول مقاومة في الفترة الحالية (يُطبق على BTC الساعة؛ ولليومي فقط إذا كان مفعلاً)
+            if (!isDaily && settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance) {
                 t.status = 'CLOSED';
                 t.closeReason = `وصول المقاومة الأولى ($${Number(firstResistance).toFixed(2)})`;
                 t.exitPrice = currPrice;
@@ -336,7 +341,7 @@ function processSymbolTickData(sym, tick) {
                 return;
             }
 
-            // 3) إغلاق تلقائي إذا تراجع الربح إلى 50% من أعلى ربح (بعد تجاوز الحد الأدنى للربح حتى لا يغلق على تذبذب صغير جداً)
+            // 3) إغلاق تلقائي إذا تراجع الربح إلى 50% من أعلى ربح (بعد تجاوز الحد الأدنى للربح)
             const minTrailPeak = cfg.minTrailPeakUsd || 0;
             if (settings.trailGuard && t.peakPnl >= minTrailPeak && t.peakPnl > 0) {
                 const halfTarget = t.peakPnl * 0.5;
@@ -348,7 +353,7 @@ function processSymbolTickData(sym, tick) {
                     t.realizedPnl = Number(floatingPnl.toFixed(2));
                     t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
                     w.armedForReclaim = false;
-                    if (!belowOpenNow && !isInGrace && w.reentryCount < MAX_REENTRIES_PER_HOUR) {
+                    if (!isDaily && !belowOpenNow && !isInGrace && w.reentryCount < MAX_REENTRIES_PER_PERIOD) {
                         w.reentryHighPrice = Math.max(w.reentryHighPrice || 0, highReachedPrice);
                     }
                     changed = true;
@@ -356,10 +361,10 @@ function processSymbolTickData(sym, tick) {
                 }
             }
 
-            // 4) حماية عند التراجع تحت افتتاح الساعة
+            // 4) حماية عند التراجع تحت الافتتاح (الساعة لـ BTC، أو الافتتاح اليومي لـ ETH و BNB)
             if (settings.rebreakGuard && belowOpenNow) {
                 t.status = 'CLOSED';
-                t.closeReason = 'تراجع تحت الافتتاح (حماية)';
+                t.closeReason = isDaily ? 'تراجع تحت الافتتاح اليومي (حماية)' : 'تراجع تحت الافتتاح (حماية)';
                 t.exitPrice = currPrice;
                 t.realizedPnl = Number(floatingPnl.toFixed(2));
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
@@ -370,10 +375,10 @@ function processSymbolTickData(sym, tick) {
                 return;
             }
 
-            // 5) إغلاق نهاية الساعة إذا كان مفعلاً
-            if (settings.closeAtHourEnd && isNearHourEnd) {
+            // 5) إغلاق نهاية الفترة إذا كان مفعلاً
+            if (settings.closeAtHourEnd && isNearPeriodEnd) {
                 t.status = 'CLOSED';
-                t.closeReason = 'نهاية الساعة';
+                t.closeReason = isDaily ? 'نهاية اليوم' : 'نهاية الساعة';
                 t.exitPrice = currPrice;
                 t.realizedPnl = Number(floatingPnl.toFixed(2));
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
@@ -386,11 +391,12 @@ function processSymbolTickData(sym, tick) {
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
     const reclaimedOpenAbove = w.liveDippedBelowOpen && currPrice >= openPrice;
-    const brokeReentryHigh = typeof w.reentryHighPrice === 'number' && w.reentryHighPrice > 0 && currPrice >= w.reentryHighPrice && currPrice > openPrice && buyHigherThanSell;
-    const alreadyAtOrAboveFirstRes = settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance;
+    const brokeReentryHigh = !isDaily && typeof w.reentryHighPrice === 'number' && w.reentryHighPrice > 0 && currPrice >= w.reentryHighPrice && currPrice > openPrice && buyHigherThanSell;
+    const alreadyAtOrAboveFirstRes = !isDaily && settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance;
 
     w.lastTickCheck = {
         time: now.toISOString(),
+        timeframe: cfg.timeframe,
         openPrice,
         firstResistance,
         actualLow,
@@ -408,9 +414,9 @@ function processSymbolTickData(sym, tick) {
     };
 
     const canOpenFromReclaim = w.armedForReclaim && reclaimedOpenAbove;
-    const canOpenFromReentry = !w.armedForReclaim && brokeReentryHigh && w.reentryCount < MAX_REENTRIES_PER_HOUR;
+    const canOpenFromReentry = !isDaily && !w.armedForReclaim && brokeReentryHigh && w.reentryCount < MAX_REENTRIES_PER_PERIOD;
 
-    if (!hasOpenTradeForSymbol && !isInGrace && (canOpenFromReclaim || canOpenFromReentry) && !alreadyAtOrAboveFirstRes && currPrice > 0 && !isNearHourEnd) {
+    if (!hasOpenTradeForSymbol && !isInGrace && (canOpenFromReclaim || canOpenFromReentry) && !alreadyAtOrAboveFirstRes && currPrice > 0 && !isNearPeriodEnd) {
         const isReentry = canOpenFromReentry;
         w.armedForReclaim = false;
         w.liveDippedBelowOpen = false;
@@ -429,14 +435,15 @@ function processSymbolTickData(sym, tick) {
         const targetPrice = entryPrice + (cfg.tpUsd / cfg.qty);
 
         state.trades.unshift({
-            id: `${sym}_${hourOpenTime}_${w.cycleCount}_${Date.now()}`,
+            id: `${sym}_${cfg.timeframe}_${periodOpenTime}_${w.cycleCount}_${Date.now()}`,
             symbol: sym,
             label: cfg.label,
+            timeframe: cfg.timeframe,
             side: 'BUY',
             qty: cfg.qty,
             cycle: w.cycleCount,
             isReentry,
-            hourOpenTime,
+            periodOpenTime,
             openPrice,
             firstResistance,
             entryPrice,
@@ -451,14 +458,14 @@ function processSymbolTickData(sym, tick) {
             realizedPnl: null
         });
         changed = true;
-        console.log(`[OPEN${isReentry ? ':REENTRY' : ''}] ${sym} cycle #${w.cycleCount} at ${entryPrice} (live tick: ${currPrice}, open: ${openPrice}, R1: ${firstResistance})`);
+        console.log(`[OPEN:${cfg.timeframe}${isReentry ? ':REENTRY' : ''}] ${sym} cycle #${w.cycleCount} at ${entryPrice} (live tick: ${currPrice}, open: ${openPrice})`);
     } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
         const reasons = [];
         if (isInGrace) reasons.push('wake_grace');
         if (!w.liveDippedBelowOpen && !w.reentryHighPrice) reasons.push('no_live_dip_below_open');
         if (!w.armedForReclaim && !w.reentryHighPrice) reasons.push('not_armed');
         if (alreadyAtOrAboveFirstRes) reasons.push('at_or_above_first_res');
-        if (isNearHourEnd) reasons.push('near_hour_end');
+        if (isNearPeriodEnd) reasons.push('near_period_end');
         if (reasons.length) w.lastSkipReason = reasons.join(',');
     }
 
@@ -474,21 +481,21 @@ function processSymbolKlines(sym, klines) {
         const firstRes = calcFirstResistanceFromHistory(klines);
         if (Number.isFinite(firstRes)) {
             symbolResistanceCache[sym] = {
-                hourOpenTime: Number(currKline[0]),
+                periodOpenTime: Number(currKline[0]),
                 firstRes
             };
             state.resistances[sym] = firstRes;
         }
     }
     const tickObj = {
-        hourOpenTime: Number(currKline[0]),
+        periodOpenTime: Number(currKline[0]),
         openPrice: parseFloat(currKline[1]),
         actualHigh: parseFloat(currKline[2]),
         actualLow: parseFloat(currKline[3]),
         currPrice: parseFloat(currKline[4]),
         totalVol: parseFloat(currKline[5])
     };
-    latestHourCandle[sym] = Object.assign({}, tickObj);
+    latestPeriodCandle[sym] = Object.assign({}, tickObj);
     processSymbolTickData(sym, tickObj);
 }
 
@@ -502,7 +509,8 @@ async function pollAllSymbols(forceEvenIfWsActive = false) {
     try {
         noteTickGap();
         await Promise.all(SYMBOLS.map(async (sym) => {
-            const data = await fetchKlinesWithFallback(sym, 26);
+            const cfg = PAPER_TARGETS[sym];
+            const data = await fetchKlinesWithFallback(sym, cfg.timeframe, 26);
             if (data) {
                 processSymbolKlines(sym, data);
             }
@@ -529,7 +537,7 @@ function connectBinanceWebSocket() {
     }
 
     const baseWs = BINANCE_WS_ENDPOINTS[wsEndpointIndex % BINANCE_WS_ENDPOINTS.length];
-    const klineStreams = SYMBOLS.map(s => `${s.toLowerCase()}@kline_1h`);
+    const klineStreams = SYMBOLS.map(s => `${s.toLowerCase()}@kline_${PAPER_TARGETS[s].timeframe}`);
     const tradeStreams = SYMBOLS.map(s => `${s.toLowerCase()}@aggTrade`);
     const url = `${baseWs}?streams=${[...klineStreams, ...tradeStreams].join('/')}`;
 
@@ -545,7 +553,7 @@ function connectBinanceWebSocket() {
         socket.addEventListener('open', () => {
             wsReconnectTimer = null;
             lastWsMessageAt = Date.now();
-            console.log(`[WS] Connected (kline_1h + aggTrade) to ${baseWs}`);
+            console.log(`[WS] Connected (1h BTC + 1d ETH/BNB + aggTrade) to ${baseWs}`);
         });
 
         socket.addEventListener('message', (event) => {
@@ -557,26 +565,28 @@ function connectBinanceWebSocket() {
                 if (!data || !data.s) return;
 
                 const sym = String(data.s).toUpperCase();
-                if (!PAPER_TARGETS[sym]) return;
+                const cfg = PAPER_TARGETS[sym];
+                if (!cfg) return;
 
                 if (data.e === 'kline' && data.k) {
                     const k = data.k;
-                    latestHourCandle[sym] = {
-                        hourOpenTime: Number(k.t),
+                    if (k.i !== cfg.timeframe) return;
+                    latestPeriodCandle[sym] = {
+                        periodOpenTime: Number(k.t),
                         openPrice: parseFloat(k.o),
                         actualHigh: parseFloat(k.h),
                         actualLow: parseFloat(k.l),
                         currPrice: parseFloat(k.c),
                         totalVol: parseFloat(k.v)
                     };
-                    processSymbolTickData(sym, latestHourCandle[sym]);
+                    processSymbolTickData(sym, latestPeriodCandle[sym]);
                     return;
                 }
 
-                if (data.e === 'aggTrade' && latestHourCandle[sym]) {
+                if (data.e === 'aggTrade' && latestPeriodCandle[sym]) {
                     const tradePrice = parseFloat(data.p);
                     if (!Number.isFinite(tradePrice)) return;
-                    const c = latestHourCandle[sym];
+                    const c = latestPeriodCandle[sym];
                     c.currPrice = tradePrice;
                     if (tradePrice > c.actualHigh) c.actualHigh = tradePrice;
                     if (tradePrice < c.actualLow) c.actualLow = tradePrice;
