@@ -11,7 +11,8 @@ const WAKE_GRACE_MS = 20000;
 const GAP_THRESHOLD_MS = 5000;
 const SELF_PING_MS = 10 * 60 * 1000;
 const WS_RECONNECT_MS = 2000;
-const MAX_OPEN_SLIPPAGE_PCT = 0.0005; // 0.05% لتثبيت الدخول على سعر الافتتاح عند التلامس/الاختراق القريب
+const MAX_OPEN_SLIPPAGE_PCT = 0.0005;
+const MAX_REENTRIES_PER_HOUR = 2;
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -26,9 +27,9 @@ const BINANCE_WS_ENDPOINTS = [
 ];
 
 const PAPER_TARGETS = {
-    BTCUSDT: { label: 'BTC', qty: 1, tpUsd: 200 },
-    ETHUSDT: { label: 'ETH', qty: 1, tpUsd: 10 },
-    BNBUSDT: { label: 'BNB', qty: 1, tpUsd: 10 }
+    BTCUSDT: { label: 'BTC', qty: 1, tpUsd: 200, minTrailPeakUsd: 15 },
+    ETHUSDT: { label: 'ETH', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 },
+    BNBUSDT: { label: 'BNB', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 }
 };
 
 const SYMBOLS = Object.keys(PAPER_TARGETS);
@@ -47,19 +48,32 @@ let wsEndpointIndex = 0;
 let wsReconnectTimer = null;
 let lastWsMessageAt = 0;
 
-// تخزين مستويات المقاومة المحسوبة لكل عملة في الساعة الحالية
 const symbolResistanceCache = {
     BTCUSDT: { hourOpenTime: null, firstRes: null },
     ETHUSDT: { hourOpenTime: null, firstRes: null },
     BNBUSDT: { hourOpenTime: null, firstRes: null }
 };
 
-// تخزين آخر شمعة ساعة لكل عملة لتحديثها لحظياً مع كل صفقة aggTrade
 const latestHourCandle = {
     BTCUSDT: null,
     ETHUSDT: null,
     BNBUSDT: null
 };
+
+function createFreshWatcher() {
+    return {
+        hourOpenTime: null,
+        dippedBelowOpen: false,
+        liveDippedBelowOpen: false,
+        armedForReclaim: false,
+        reentryHighPrice: null,
+        reentryCount: 0,
+        buyDominant: false,
+        cycleCount: 0,
+        lastSkipReason: null,
+        lastTickCheck: null
+    };
+}
 
 function getUtcDayKey() {
     return new Date().toISOString().slice(0, 10);
@@ -73,9 +87,9 @@ function createFreshState(settings = DEFAULT_SETTINGS) {
         prices: { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null },
         resistances: { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null },
         watchers: {
-            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
-            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null },
-            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, liveDippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0, lastSkipReason: null, lastTickCheck: null }
+            BTCUSDT: createFreshWatcher(),
+            ETHUSDT: createFreshWatcher(),
+            BNBUSDT: createFreshWatcher()
         }
     };
 }
@@ -86,12 +100,17 @@ function loadState() {
         if (fs.existsSync(STATE_FILE)) {
             const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
             if (raw && raw.dayKey === today && Array.isArray(raw.trades)) {
+                const baseWatchers = createFreshState().watchers;
+                const mergedWatchers = {};
+                SYMBOLS.forEach(s => {
+                    mergedWatchers[s] = Object.assign({}, baseWatchers[s], (raw.watchers && raw.watchers[s]) || {});
+                });
                 return Object.assign(createFreshState(raw.settings), raw, {
                     dayKey: today,
                     settings: Object.assign({}, DEFAULT_SETTINGS, raw.settings || {}),
                     prices: Object.assign({ BTCUSDT: null, ETHUSDT: null, BNBUSDT: null }, raw.prices || {}),
                     resistances: Object.assign({ BTCUSDT: null, ETHUSDT: null, BNBUSDT: null }, raw.resistances || {}),
-                    watchers: Object.assign(createFreshState().watchers, raw.watchers || {})
+                    watchers: mergedWatchers
                 });
             }
         }
@@ -170,6 +189,7 @@ function noteTickGap() {
             if (state.watchers[sym]) {
                 state.watchers[sym].liveDippedBelowOpen = false;
                 state.watchers[sym].armedForReclaim = false;
+                state.watchers[sym].reentryHighPrice = null;
             }
         });
     }
@@ -237,7 +257,6 @@ function processSymbolTickData(sym, tick) {
 
     state.prices[sym] = currPrice;
 
-    // تحديث المقاومة الأولى تلقائياً إذا تغيرت الساعة ولم تُحسب بعد
     const resCache = symbolResistanceCache[sym];
     if (!resCache || resCache.hourOpenTime !== hourOpenTime || !Number.isFinite(resCache.firstRes)) {
         refreshResistanceForSymbol(sym, hourOpenTime).catch(() => {});
@@ -247,27 +266,16 @@ function processSymbolTickData(sym, tick) {
         : state.resistances[sym];
 
     if (!state.watchers[sym]) {
-        state.watchers[sym] = {
-            hourOpenTime: null,
-            dippedBelowOpen: false,
-            liveDippedBelowOpen: false,
-            armedForReclaim: false,
-            buyDominant: false,
-            cycleCount: 0,
-            lastSkipReason: null,
-            lastTickCheck: null
-        };
+        state.watchers[sym] = createFreshWatcher();
     }
     const watcher = state.watchers[sym];
 
     if (watcher.hourOpenTime !== hourOpenTime) {
-        watcher.hourOpenTime = hourOpenTime;
-        watcher.dippedBelowOpen = false;
-        watcher.liveDippedBelowOpen = false;
-        watcher.armedForReclaim = false;
-        watcher.cycleCount = 0;
-        watcher.lastSkipReason = null;
+        const freshW = createFreshWatcher();
+        freshW.hourOpenTime = hourOpenTime;
+        state.watchers[sym] = freshW;
     }
+    const w = state.watchers[sym];
 
     const nowMs = Date.now();
     const now = new Date(nowMs);
@@ -275,16 +283,20 @@ function processSymbolTickData(sym, tick) {
     const isInGrace = nowMs < graceUntil;
     const settings = Object.assign({}, DEFAULT_SETTINGS, state.settings || {});
     const buyHigherThanSell = vols.buyVol > vols.sellVol;
-    watcher.buyDominant = buyHigherThanSell;
+    w.buyDominant = buyHigherThanSell;
 
     const belowOpenNow = currPrice < openPrice;
     if (actualLow < openPrice || belowOpenNow) {
-        watcher.dippedBelowOpen = true;
+        w.dippedBelowOpen = true;
     }
 
-    if (!isInGrace && belowOpenNow) {
-        watcher.liveDippedBelowOpen = true;
-        watcher.armedForReclaim = true;
+    if (belowOpenNow) {
+        // إذا هبط السعر تحت الافتتاح، نلغي انتظار اختراق القمة السابقة ونجهز للارتداد من الافتتاح
+        w.reentryHighPrice = null;
+        if (!isInGrace) {
+            w.liveDippedBelowOpen = true;
+            w.armedForReclaim = true;
+        }
     }
 
     let changed = false;
@@ -305,7 +317,8 @@ function processSymbolTickData(sym, tick) {
                 t.exitPrice = currPrice;
                 t.realizedPnl = cfg.tpUsd;
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                watcher.armedForReclaim = false;
+                w.armedForReclaim = false;
+                w.reentryHighPrice = null;
                 changed = true;
                 return;
             }
@@ -317,21 +330,27 @@ function processSymbolTickData(sym, tick) {
                 t.exitPrice = currPrice;
                 t.realizedPnl = Number(floatingPnl.toFixed(2));
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                watcher.armedForReclaim = false;
+                w.armedForReclaim = false;
+                w.reentryHighPrice = null;
                 changed = true;
                 return;
             }
 
-            // 3) إغلاق تلقائي فوري إذا تراجع الربح إلى 50% من أعلى ربح وصلته الصفقة
-            if (settings.trailGuard && t.peakPnl > 0) {
+            // 3) إغلاق تلقائي إذا تراجع الربح إلى 50% من أعلى ربح (بعد تجاوز الحد الأدنى للربح حتى لا يغلق على تذبذب صغير جداً)
+            const minTrailPeak = cfg.minTrailPeakUsd || 0;
+            if (settings.trailGuard && t.peakPnl >= minTrailPeak && t.peakPnl > 0) {
                 const halfTarget = t.peakPnl * 0.5;
                 if (floatingPnl <= halfTarget) {
+                    const highReachedPrice = Math.max(currPrice, t.entryPrice + (t.peakPnl / t.qty));
                     t.status = 'CLOSED';
                     t.closeReason = `إغلاق 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfTarget.toFixed(2)})`;
                     t.exitPrice = currPrice;
                     t.realizedPnl = Number(floatingPnl.toFixed(2));
                     t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                    watcher.armedForReclaim = false;
+                    w.armedForReclaim = false;
+                    if (!belowOpenNow && !isInGrace && w.reentryCount < MAX_REENTRIES_PER_HOUR) {
+                        w.reentryHighPrice = Math.max(w.reentryHighPrice || 0, highReachedPrice);
+                    }
                     changed = true;
                     return;
                 }
@@ -344,8 +363,9 @@ function processSymbolTickData(sym, tick) {
                 t.exitPrice = currPrice;
                 t.realizedPnl = Number(floatingPnl.toFixed(2));
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                watcher.liveDippedBelowOpen = !isInGrace;
-                watcher.armedForReclaim = !isInGrace;
+                w.reentryHighPrice = null;
+                w.liveDippedBelowOpen = !isInGrace;
+                w.armedForReclaim = !isInGrace;
                 changed = true;
                 return;
             }
@@ -357,49 +377,65 @@ function processSymbolTickData(sym, tick) {
                 t.exitPrice = currPrice;
                 t.realizedPnl = Number(floatingPnl.toFixed(2));
                 t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
-                watcher.armedForReclaim = false;
+                w.armedForReclaim = false;
+                w.reentryHighPrice = null;
                 changed = true;
             }
         }
     });
 
     const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-    const reclaimedOpenAbove = watcher.liveDippedBelowOpen && currPrice >= openPrice;
+    const reclaimedOpenAbove = w.liveDippedBelowOpen && currPrice >= openPrice;
+    const brokeReentryHigh = typeof w.reentryHighPrice === 'number' && w.reentryHighPrice > 0 && currPrice >= w.reentryHighPrice && currPrice > openPrice && buyHigherThanSell;
     const alreadyAtOrAboveFirstRes = settings.closeAtFirstRes && Number.isFinite(firstResistance) && currPrice >= firstResistance;
 
-    watcher.lastTickCheck = {
+    w.lastTickCheck = {
         time: now.toISOString(),
         openPrice,
         firstResistance,
         actualLow,
         actualHigh,
         currPrice,
-        dippedBelowOpen: watcher.dippedBelowOpen,
-        liveDippedBelowOpen: watcher.liveDippedBelowOpen,
-        armedForReclaim: watcher.armedForReclaim,
+        dippedBelowOpen: w.dippedBelowOpen,
+        liveDippedBelowOpen: w.liveDippedBelowOpen,
+        armedForReclaim: w.armedForReclaim,
+        reentryHighPrice: w.reentryHighPrice,
+        reentryCount: w.reentryCount,
         reclaimedOpenAbove,
+        brokeReentryHigh,
         isInGrace,
         hasOpenTradeForSymbol
     };
 
-    if (!hasOpenTradeForSymbol && !isInGrace && watcher.armedForReclaim && reclaimedOpenAbove && !alreadyAtOrAboveFirstRes && currPrice > 0 && !isNearHourEnd) {
-        watcher.armedForReclaim = false;
-        watcher.liveDippedBelowOpen = false;
-        watcher.cycleCount += 1;
-        watcher.lastSkipReason = null;
+    const canOpenFromReclaim = w.armedForReclaim && reclaimedOpenAbove;
+    const canOpenFromReentry = !w.armedForReclaim && brokeReentryHigh && w.reentryCount < MAX_REENTRIES_PER_HOUR;
 
-        // تثبيت سعر الدخول على سعر الافتتاح عند ملامسته أو اختراقه ضمن هامش 0.05%
-        const maxSlippage = openPrice * MAX_OPEN_SLIPPAGE_PCT;
-        const entryPrice = (currPrice - openPrice) <= maxSlippage ? openPrice : currPrice;
+    if (!hasOpenTradeForSymbol && !isInGrace && (canOpenFromReclaim || canOpenFromReentry) && !alreadyAtOrAboveFirstRes && currPrice > 0 && !isNearHourEnd) {
+        const isReentry = canOpenFromReentry;
+        w.armedForReclaim = false;
+        w.liveDippedBelowOpen = false;
+        if (isReentry) {
+            w.reentryHighPrice = null;
+            w.reentryCount += 1;
+        }
+        w.cycleCount += 1;
+        w.lastSkipReason = null;
+
+        let entryPrice = currPrice;
+        if (!isReentry) {
+            const maxSlippage = openPrice * MAX_OPEN_SLIPPAGE_PCT;
+            entryPrice = (currPrice - openPrice) <= maxSlippage ? openPrice : currPrice;
+        }
         const targetPrice = entryPrice + (cfg.tpUsd / cfg.qty);
 
         state.trades.unshift({
-            id: `${sym}_${hourOpenTime}_${watcher.cycleCount}_${Date.now()}`,
+            id: `${sym}_${hourOpenTime}_${w.cycleCount}_${Date.now()}`,
             symbol: sym,
             label: cfg.label,
             side: 'BUY',
             qty: cfg.qty,
-            cycle: watcher.cycleCount,
+            cycle: w.cycleCount,
+            isReentry,
             hourOpenTime,
             openPrice,
             firstResistance,
@@ -415,15 +451,15 @@ function processSymbolTickData(sym, tick) {
             realizedPnl: null
         });
         changed = true;
-        console.log(`[OPEN] ${sym} cycle #${watcher.cycleCount} at ${entryPrice} (live tick: ${currPrice}, open: ${openPrice}, R1: ${firstResistance})`);
+        console.log(`[OPEN${isReentry ? ':REENTRY' : ''}] ${sym} cycle #${w.cycleCount} at ${entryPrice} (live tick: ${currPrice}, open: ${openPrice}, R1: ${firstResistance})`);
     } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
         const reasons = [];
         if (isInGrace) reasons.push('wake_grace');
-        if (!watcher.liveDippedBelowOpen) reasons.push('no_live_dip_below_open');
-        if (!watcher.armedForReclaim) reasons.push('not_armed');
+        if (!w.liveDippedBelowOpen && !w.reentryHighPrice) reasons.push('no_live_dip_below_open');
+        if (!w.armedForReclaim && !w.reentryHighPrice) reasons.push('not_armed');
         if (alreadyAtOrAboveFirstRes) reasons.push('at_or_above_first_res');
         if (isNearHourEnd) reasons.push('near_hour_end');
-        if (reasons.length) watcher.lastSkipReason = reasons.join(',');
+        if (reasons.length) w.lastSkipReason = reasons.join(',');
     }
 
     if (changed) {
