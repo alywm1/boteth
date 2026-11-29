@@ -92,12 +92,12 @@
             </div>
         </div>
 
-        <!-- Simulated Trades Tracker (BTC / ETH / BNB - Persistent All Day) -->
+        <!-- Simulated Trades Tracker (BTC 1H / ETH & BNB 1D - Persistent All Day) -->
         <div class="bg-[#0b0e11] border border-[#2b313a] rounded-xl p-3.5 mb-4">
             <div class="flex items-center justify-between gap-2 mb-2">
                 <div>
-                    <div class="text-xs font-black text-white">🤖 صفقات وهمية تلقائية (BTC / ETH / BNB)</div>
-                    <div class="text-[10px] text-gray-400 mt-0.5">هدف كامل ($200 BTC / $10 ETH &amp; BNB) 24/7 • حماية 50% من أي قمة ربح • دخول عند كسر الافتتاح ثم اختراقه</div>
+                    <div class="text-xs font-black text-white">🤖 صفقات وهمية تلقائية (BTC ساعة 1H • ETH &amp; BNB يومي 1D)</div>
+                    <div class="text-[10px] text-gray-400 mt-0.5">BTC على افتتاح الساعة (1H) + إعادة دخول بعد اختراق القمة • ETH &amp; BNB على الافتتاح اليومي (1D) • هدف: $200 BTC / $10 ETH &amp; BNB</div>
                 </div>
                 <button onclick="clearPaperTrades()" class="shrink-0 text-[10px] bg-[#181a20] hover:bg-[#232730] text-rose-400 border border-rose-500/30 px-2.5 py-1 rounded-lg cursor-pointer transition">تصفير اليوم</button>
             </div>
@@ -106,11 +106,11 @@
             <div class="flex flex-wrap items-center justify-between gap-2 bg-[#181a20] border border-[#2b313a] rounded-lg p-2 mb-2.5 text-[10px]">
                 <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
                     <input id="trail-guard-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
-                    <span>حماية ربح: يغلق إذا تراجع الربح إلى 50% من أعلى قمة ربح (مثل 1$ ← 0.5$ أو 7$ ← 3.5$)</span>
+                    <span>حماية ربح: يغلق إذا تراجع الربح إلى 50% من أعلى قمة ربح (بعد حد $15 BTC / $1.5 ETH &amp; BNB)</span>
                 </label>
                 <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
                     <input id="close-at-first-res-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
-                    <span>إغلاق تلقائي عند الوصول لأول مقاومة بالساعة</span>
+                    <span>إغلاق تلقائي عند الوصول لأول مقاومة بالساعة (BTC)</span>
                 </label>
                 <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
                     <input id="rebreak-guard-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
@@ -118,15 +118,15 @@
                 </label>
                 <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
                     <input id="close-at-hour-end-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
-                    <span>إغلاق آخر دقيقة بالساعة</span>
+                    <span>إغلاق نهاية الفترة (نهاية الساعة لـ BTC / نهاية اليوم لـ ETH &amp; BNB)</span>
                 </label>
             </div>
 
             <!-- Final End-of-Day Combined Profit Summary Across All 3 Coins -->
             <div class="bg-[#181a20] border border-emerald-500/30 rounded-lg p-2.5 mb-2.5 flex items-center justify-between gap-2">
                 <div>
-                    <div class="text-[10px] text-gray-400">المجموع النهائي لأرباح اليوم (BTC + ETH + BNB)</div>
-                    <div id="paper-combined-breakdown" class="text-[10px] font-mono text-gray-400 mt-0.5">BTC: $0.00 • ETH: $0.00 • BNB: $0.00</div>
+                    <div class="text-[10px] text-gray-400">المجموع النهائي لأرباح اليوم (BTC 1H + ETH 1D + BNB 1D)</div>
+                    <div id="paper-combined-breakdown" class="text-[10px] font-mono text-gray-400 mt-0.5">BTC (1H): $0.00 • ETH (1D): $0.00 • BNB (1D): $0.00</div>
                 </div>
                 <div id="paper-final-total-pnl" class="text-sm font-mono font-black text-emerald-400">$0.00</div>
             </div>
@@ -147,7 +147,7 @@
             </div>
 
             <div id="paper-trades-list" class="space-y-2 max-h-60 overflow-y-auto text-[11px]">
-                <div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه صعوداً (BTC / ETH / BNB)...</div>
+                <div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه صعوداً (BTC 1H • ETH &amp; BNB 1D)...</div>
             </div>
         </div>
 
@@ -277,13 +277,14 @@
         const FETCH_TIMEOUT_MS = 5000;
         const STARTUP_GRACE_MS = 20000;
         const CLIENT_BOOT_TIME = Date.now();
-        const SERVER_API_URL = '/api/radar'; // أو https://your-server-domain/api/radar أو '' للعمل محلياً
+        const SERVER_API_URL = '/api/radar';
+        const MAX_REENTRIES_PER_PERIOD = 2;
         const PAPER_TARGETS = {
-            BTCUSDT: { label: 'BTC', qty: 1, tpUsd: 200 },
-            ETHUSDT: { label: 'ETH', qty: 1, tpUsd: 10 },
-            BNBUSDT: { label: 'BNB', qty: 1, tpUsd: 10 }
+            BTCUSDT: { label: 'BTC', timeframe: '1h', qty: 1, tpUsd: 200, minTrailPeakUsd: 15 },
+            ETHUSDT: { label: 'ETH', timeframe: '1d', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 },
+            BNBUSDT: { label: 'BNB', timeframe: '1d', qty: 1, tpUsd: 10, minTrailPeakUsd: 1.5 }
         };
-        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v6';
+        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v7';
         const DEFAULT_SETTINGS = { trailGuard: true, rebreakGuard: true, closeAtHourEnd: true, closeAtFirstRes: true };
 
         let isFetching = false;
@@ -299,9 +300,9 @@
         let lowestRecordedInHour = null;
 
         const botWatchers = {
-            BTCUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 },
-            ETHUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 },
-            BNBUSDT: { hourOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, buyDominant: false, cycleCount: 0 }
+            BTCUSDT: { timeframe: '1h', periodOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, reentryHighPrice: null, reentryCount: 0, buyDominant: false, cycleCount: 0 },
+            ETHUSDT: { timeframe: '1d', periodOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, reentryHighPrice: null, reentryCount: 0, buyDominant: false, cycleCount: 0 },
+            BNBUSDT: { timeframe: '1d', periodOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, reentryHighPrice: null, reentryCount: 0, buyDominant: false, cycleCount: 0 }
         };
         const latestBotPrices = { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null };
         const latestBotResistances = { BTCUSDT: null, ETHUSDT: null, BNBUSDT: null };
@@ -452,11 +453,12 @@
             return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         }
 
-        function processBotForSymbol(sym, hourOpenTime, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol, firstResistance = null) {
+        function processBotForSymbol(sym, periodOpenTime, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol, firstResistance = null) {
             ensureCurrentDayState();
             const cfg = PAPER_TARGETS[sym];
             if (!cfg) return;
 
+            const isDaily = cfg.timeframe === '1d';
             latestBotPrices[sym] = currPrice;
             if (Number.isFinite(firstResistance)) {
                 latestBotResistances[sym] = firstResistance;
@@ -464,22 +466,33 @@
             const activeFirstRes = Number.isFinite(firstResistance) ? firstResistance : latestBotResistances[sym];
             const watcher = botWatchers[sym];
 
-            if (watcher.hourOpenTime !== hourOpenTime) {
-                watcher.hourOpenTime = hourOpenTime;
+            if (watcher.periodOpenTime !== periodOpenTime || watcher.timeframe !== cfg.timeframe) {
+                watcher.timeframe = cfg.timeframe;
+                watcher.periodOpenTime = periodOpenTime;
                 watcher.dippedBelowOpen = false;
                 watcher.armedForReclaim = false;
+                watcher.reentryHighPrice = null;
+                watcher.reentryCount = 0;
                 watcher.cycleCount = 0;
             }
 
             const now = new Date();
-            const isNearHourEnd = now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55;
+            const isNearPeriodEnd = isDaily
+                ? (now.getUTCHours() === 23 && now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55)
+                : (now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55);
             const isInStartupGrace = (Date.now() - CLIENT_BOOT_TIME) < STARTUP_GRACE_MS;
             const settings = Object.assign({}, DEFAULT_SETTINGS, paperState.settings || {});
             const buyHigherThanSell = buyVol > sellVol;
             watcher.buyDominant = buyHigherThanSell;
 
             const belowOpenNow = currPrice < openPrice;
-            if (!isInStartupGrace && (actualLow < openPrice || belowOpenNow)) {
+            if (belowOpenNow) {
+                watcher.reentryHighPrice = null;
+                if (!isInStartupGrace) {
+                    watcher.dippedBelowOpen = true;
+                    watcher.armedForReclaim = true;
+                }
+            } else if (!isInStartupGrace && actualLow < openPrice) {
                 watcher.dippedBelowOpen = true;
                 watcher.armedForReclaim = true;
             }
@@ -495,7 +508,6 @@
                         changed = true;
                     }
 
-                    // 1) إغلاق فوري عند تحقيق الهدف الكامل ($200 لـ BTC أو $10 لـ ETH/BNB)
                     if (floatingPnl >= t.tpUsd) {
                         t.status = 'CLOSED';
                         t.closeReason = 'هدف كامل';
@@ -503,78 +515,96 @@
                         t.realizedPnl = cfg.tpUsd;
                         t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
                         watcher.armedForReclaim = false;
+                        watcher.reentryHighPrice = null;
                         changed = true;
                         return;
                     }
 
-                    // 2) إغلاق تلقائي فوري عند وصول السعر إلى أول مقاومة في الساعة الحالية
-                    if (settings.closeAtFirstRes && Number.isFinite(activeFirstRes) && currPrice >= activeFirstRes) {
+                    if (!isDaily && settings.closeAtFirstRes && Number.isFinite(activeFirstRes) && currPrice >= activeFirstRes) {
                         t.status = 'CLOSED';
                         t.closeReason = `وصول المقاومة الأولى ($${Number(activeFirstRes).toFixed(2)})`;
                         t.exitPrice = currPrice;
                         t.realizedPnl = Number(floatingPnl.toFixed(2));
                         t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
                         watcher.armedForReclaim = false;
+                        watcher.reentryHighPrice = null;
                         changed = true;
                         return;
                     }
 
-                    // 3) إغلاق تلقائي فوري إذا تراجع الربح إلى 50% من أعلى ربح وصلته الصفقة
-                    if (settings.trailGuard && t.peakPnl > 0) {
+                    const minTrailPeak = cfg.minTrailPeakUsd || 0;
+                    if (settings.trailGuard && t.peakPnl >= minTrailPeak && t.peakPnl > 0) {
                         const halfTarget = t.peakPnl * 0.5;
                         if (floatingPnl <= halfTarget) {
+                            const highReachedPrice = Math.max(currPrice, t.entryPrice + (t.peakPnl / t.qty));
                             t.status = 'CLOSED';
                             t.closeReason = `إغلاق 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfTarget.toFixed(2)})`;
                             t.exitPrice = currPrice;
                             t.realizedPnl = Number(floatingPnl.toFixed(2));
                             t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
                             watcher.armedForReclaim = false;
+                            if (!isDaily && !belowOpenNow && !isInStartupGrace && watcher.reentryCount < MAX_REENTRIES_PER_PERIOD) {
+                                watcher.reentryHighPrice = Math.max(watcher.reentryHighPrice || 0, highReachedPrice);
+                            }
                             changed = true;
                             return;
                         }
                     }
 
-                    // 4) حماية عند التراجع تحت افتتاح الساعة + تجهيز لإعادة الدخول عند الاختراق القادم
                     if (settings.rebreakGuard && belowOpenNow) {
                         t.status = 'CLOSED';
-                        t.closeReason = 'تراجع تحت الافتتاح (حماية)';
+                        t.closeReason = isDaily ? 'تراجع تحت الافتتاح اليومي (حماية)' : 'تراجع تحت الافتتاح (حماية)';
                         t.exitPrice = currPrice;
                         t.realizedPnl = Number(floatingPnl.toFixed(2));
                         t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+                        watcher.reentryHighPrice = null;
                         watcher.armedForReclaim = !isInStartupGrace;
                         changed = true;
                         return;
                     }
 
-                    if (settings.closeAtHourEnd && isNearHourEnd) {
+                    if (settings.closeAtHourEnd && isNearPeriodEnd) {
                         t.status = 'CLOSED';
-                        t.closeReason = 'نهاية الساعة';
+                        t.closeReason = isDaily ? 'نهاية اليوم' : 'نهاية الساعة';
                         t.exitPrice = currPrice;
                         t.realizedPnl = Number(floatingPnl.toFixed(2));
                         t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
                         watcher.armedForReclaim = false;
+                        watcher.reentryHighPrice = null;
                         changed = true;
                     }
                 }
             });
 
             const hasOpenTradeForSymbol = paperState.trades.some(t => t.symbol === sym && t.status === 'OPEN');
-            const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice > openPrice;
-            const alreadyAtFirstRes = settings.closeAtFirstRes && Number.isFinite(activeFirstRes) && currPrice >= activeFirstRes;
+            const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice >= openPrice;
+            const brokeReentryHigh = !isDaily && typeof watcher.reentryHighPrice === 'number' && watcher.reentryHighPrice > 0 && currPrice >= watcher.reentryHighPrice && currPrice > openPrice && buyHigherThanSell;
+            const alreadyAtFirstRes = !isDaily && settings.closeAtFirstRes && Number.isFinite(activeFirstRes) && currPrice >= activeFirstRes;
 
-            if (!hasOpenTradeForSymbol && !isInStartupGrace && watcher.armedForReclaim && reclaimedOpenAbove && !alreadyAtFirstRes && currPrice > 0 && !isNearHourEnd) {
+            const canOpenFromReclaim = watcher.armedForReclaim && reclaimedOpenAbove;
+            const canOpenFromReentry = !isDaily && !watcher.armedForReclaim && brokeReentryHigh && watcher.reentryCount < MAX_REENTRIES_PER_PERIOD;
+
+            if (!hasOpenTradeForSymbol && !isInStartupGrace && (canOpenFromReclaim || canOpenFromReentry) && !alreadyAtFirstRes && currPrice > 0 && !isNearPeriodEnd) {
+                const isReentry = canOpenFromReentry;
                 watcher.armedForReclaim = false;
+                if (isReentry) {
+                    watcher.reentryHighPrice = null;
+                    watcher.reentryCount += 1;
+                }
                 watcher.cycleCount += 1;
-                const entryPrice = currPrice;
+                const maxSlippage = openPrice * 0.0005;
+                const entryPrice = (!isReentry && (currPrice - openPrice) <= maxSlippage) ? openPrice : currPrice;
                 const targetPrice = entryPrice + (cfg.tpUsd / cfg.qty);
                 paperState.trades.unshift({
-                    id: `${sym}_${hourOpenTime}_${watcher.cycleCount}_${Date.now()}`,
+                    id: `${sym}_${cfg.timeframe}_${periodOpenTime}_${watcher.cycleCount}_${Date.now()}`,
                     symbol: sym,
                     label: cfg.label,
+                    timeframe: cfg.timeframe,
                     side: 'BUY',
                     qty: cfg.qty,
                     cycle: watcher.cycleCount,
-                    hourOpenTime,
+                    isReentry,
+                    periodOpenTime,
                     openPrice,
                     firstResistance: activeFirstRes,
                     entryPrice,
@@ -634,12 +664,12 @@
             finalTotalEl.innerText = formatSignedUsd(finalTotal);
             finalTotalEl.className = `text-sm font-mono font-black ${finalTotal >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
 
-            breakdownEl.innerText = `BTC: ${formatSignedUsd(byCoin.BTC)} • ETH: ${formatSignedUsd(byCoin.ETH)} • BNB: ${formatSignedUsd(byCoin.BNB)}`;
+            breakdownEl.innerText = `BTC (1H): ${formatSignedUsd(byCoin.BTC)} • ETH (1D): ${formatSignedUsd(byCoin.ETH)} • BNB (1D): ${formatSignedUsd(byCoin.BNB)}`;
 
             countEl.innerText = String(paperState.trades.length);
 
             if (!paperState.trades.length) {
-                listEl.innerHTML = '<div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه صعوداً (BTC / ETH / BNB)...</div>';
+                listEl.innerHTML = '<div class="text-center text-gray-500 py-2">بانتظار كسر الافتتاح ثم اختراقه صعوداً (BTC 1H • ETH &amp; BNB 1D)...</div>';
                 return;
             }
 
@@ -648,6 +678,9 @@
                 const liveP = latestBotPrices[t.symbol] ?? t.entryPrice;
                 const pnl = isOpen ? (liveP - t.entryPrice) * t.qty : Number(t.realizedPnl || 0);
                 const pnlClass = pnl >= 0 ? 'text-emerald-400' : 'text-rose-400';
+                const tfTag = (t.timeframe === '1d' || t.label === 'ETH' || t.label === 'BNB')
+                    ? '<span class="bg-sky-500/15 text-sky-300 border border-sky-500/30 px-1.5 py-0.5 rounded text-[9px] font-mono">1D يومي</span>'
+                    : '<span class="bg-purple-500/15 text-purple-300 border border-purple-500/30 px-1.5 py-0.5 rounded text-[9px] font-mono">1H ساعة</span>';
                 const badge = isOpen
                     ? '<span class="bg-yellow-500/15 text-yellow-300 border border-yellow-500/30 px-1.5 py-0.5 rounded text-[10px] font-bold">مفتوحة</span>'
                     : `<span class="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded text-[10px] font-bold">مغلقة • ${t.closeReason || 'تلقائي'}</span>`;
@@ -655,15 +688,18 @@
                 const volCond = w?.buyDominant
                     ? '<span class="text-emerald-400">شراء &gt; بيع</span>'
                     : '<span class="text-amber-300">بيع &gt; شراء (مسموح الدخول)</span>';
-                const cycleInfo = w?.armedForReclaim
-                    ? '<span class="text-amber-300">جاهز لإعادة الدخول عند الاختراق القادم</span>'
-                    : `<span class="text-gray-400">دورة #${t.cycle || 1}</span>`;
+                const cycleInfo = w?.reentryHighPrice
+                    ? `<span class="text-sky-300">ينتظر اختراق $${Number(w.reentryHighPrice).toFixed(2)}</span>`
+                    : (w?.armedForReclaim
+                        ? '<span class="text-amber-300">جاهز لإعادة الدخول عند الاختراق القادم</span>'
+                        : `<span class="text-gray-400">دورة #${t.cycle || 1}</span>`);
 
                 return `
                     <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5">
                         <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-1.5 font-bold text-white">
+                            <div class="flex items-center gap-1.5 font-bold text-white flex-wrap">
                                 <span>شراء ${t.label} (${t.qty})</span>
+                                ${tfTag}
                                 ${badge}
                             </div>
                             <span class="font-mono font-black ${pnlClass}">${formatSignedUsd(pnl)}</span>
@@ -691,14 +727,15 @@
             const targets = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT'];
             await Promise.all(targets.map(async (sym) => {
                 if (document.hidden) return;
+                const cfg = PAPER_TARGETS[sym];
                 try {
                     let data;
                     let firstRes = null;
-                    if (sym === primarySym && primaryKlinePack) {
+                    if (sym === primarySym && primaryKlinePack && cfg.timeframe === '1h') {
                         data = primaryKlinePack;
                         firstRes = primaryFirstRes;
                     } else {
-                        const r = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1h&limit=26`, {}, FETCH_TIMEOUT_MS);
+                        const r = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${cfg.timeframe}&limit=26`, {}, FETCH_TIMEOUT_MS);
                         data = await r.json();
                         if (Array.isArray(data) && data.length >= 5) {
                             const cCurr = data[data.length - 1];
@@ -718,13 +755,13 @@
                     }
                     if (!Array.isArray(data) || data.length < 1) return;
                     const curr = data[data.length - 1];
-                    const hourOpenTime = Number(curr[0]);
+                    const periodOpenTime = Number(curr[0]);
                     const openPrice = parseFloat(curr[1]);
                     const actualHigh = parseFloat(curr[2]);
                     const actualLow = parseFloat(curr[3]);
                     const currPrice = parseFloat(curr[4]);
                     const vols = calcCandleVolumesV5(curr);
-                    processBotForSymbol(sym, hourOpenTime, openPrice, actualHigh, actualLow, currPrice, vols.buyVol, vols.sellVol, firstRes);
+                    processBotForSymbol(sym, periodOpenTime, openPrice, actualHigh, actualLow, currPrice, vols.buyVol, vols.sellVol, firstRes);
                 } catch (e) {
                     if (e.name !== 'AbortError') console.error(e);
                 }
