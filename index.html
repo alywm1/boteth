@@ -1,0 +1,1507 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>رادار العملات الصغيرة (1D)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700;900&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Tajawal', sans-serif; background-color: #0b0e11; color: #eaecef; }
+    </style>
+</head>
+<body class="min-h-screen flex items-start justify-center p-3 pt-4">
+    <div class="w-full max-w-lg bg-[#181a20] border border-[#2b313a] rounded-2xl p-5 sm:p-6 shadow-xl">
+        <!-- Header -->
+        <div class="flex items-center justify-between gap-2 mb-3">
+            <div>
+                <h1 class="text-lg font-black text-white">🎯 رادار العملات الصغيرة (1D • ≤ $1)</h1>
+                <p id="elapsed-info" class="text-xs text-gray-400 mt-0.5">مر من اليوم (UTC): --</p>
+            </div>
+            <div class="text-left">
+                <span id="hour-countdown" class="text-xs font-mono bg-[#0b0e11] px-3 py-1.5 rounded-lg text-yellow-400 border border-[#2b313a] inline-block">--:--</span>
+                <div id="mode-badge" class="text-[10px] text-emerald-400 mt-1">تحديث تلقائي كل 1 ثانية • وضع محلي</div>
+            </div>
+        </div>
+
+        <!-- Symbol Input -->
+        <div class="flex gap-2 mb-4">
+            <input id="symbol" type="text" value="YB" class="flex-1 min-w-0 bg-[#0b0e11] border border-[#2b313a] rounded-xl px-3 py-2.5 text-white font-bold uppercase focus:outline-none focus:border-yellow-500" placeholder="اكتب أي عملة مثل YB أو DOGE أو SUI" onkeydown="if(event.key==='Enter') calcHourReversal(true)">
+            <button onclick="calcHourReversal(true)" class="shrink-0 bg-yellow-500 hover:bg-yellow-400 text-gray-950 font-black px-4 py-2.5 rounded-xl cursor-pointer transition">فحص العملة</button>
+        </div>
+
+        <!-- Instant $1,000 Reclaim Gain & Breakout Snapshot Card -->
+        <div class="bg-[#0b0e11] border border-yellow-500/40 rounded-xl p-3.5 mb-4">
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <div class="text-xs font-black text-yellow-400">🔍 بطاقة الاختراق (ساعة الاختراق + حجم تلك الساعة ثابت)</div>
+                <span id="search-coin-badge" class="text-[10px] font-mono bg-[#181a20] border border-[#2b313a] text-white px-2 py-0.5 rounded">YBUSDT</span>
+            </div>
+
+            <div id="search-reclaim-status" class="text-[11px] font-bold text-gray-300 bg-[#181a20] border border-[#2b313a] rounded-lg p-2 text-center mb-2">
+                جاري فحص حالة الكسر والاختراق لليوم...
+            </div>
+
+            <!-- Explicit Breakout Volume Verdict Box (Frozen at Exact Breakout Hour) -->
+            <div id="breakout-verdict-box" class="text-xs font-black text-gray-300 bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5 text-center mb-2.5">
+                حالة حجم الاختراق: بانتظار الاختراق...
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-center mb-2.5">
+                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5">
+                    <div class="text-[10px] text-gray-400">الربح/الفرق الآن ($1,000)</div>
+                    <div id="search-now-usd" class="text-sm font-mono font-black text-white mt-0.5">$0.00</div>
+                    <div id="search-now-pct" class="text-[10px] font-mono text-gray-400 mt-0.5">0.00%</div>
+                </div>
+                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5">
+                    <div class="text-[10px] text-gray-400">أعلى ربح وصل له اليوم ($1,000)</div>
+                    <div id="search-peak-usd" class="text-sm font-mono font-black text-emerald-400 mt-0.5">$0.00</div>
+                    <div id="search-peak-pct" class="text-[10px] font-mono text-gray-400 mt-0.5">0.00%</div>
+                </div>
+            </div>
+
+            <!-- Breakout Hour, Frozen Buy/Sell Volume in That Hour & Dip/Reclaim Cycles -->
+            <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5 space-y-1.5 text-[11px]">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-gray-400">ساعة الاختراق:</span>
+                    <span id="breakout-time-val" class="font-mono font-bold text-yellow-400">لم يخترق بعد</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-gray-400">شراء / بيع في ساعة الاختراق (ثابت):</span>
+                    <span id="breakout-vol-val" class="font-mono font-bold text-gray-300">--</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-gray-400">مرات الكسر والاختراق:</span>
+                    <span id="breakout-cycles-val" class="font-mono font-bold text-sky-400">كسر: 0 • اختراق: 0</span>
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-[#2b313a]/70">
+                    <span class="text-gray-400">استعادة القوة فوق القاع:</span>
+                    <span id="strength-above-low-val" class="font-bold text-gray-300">--</span>
+                </div>
+            </div>
+
+            <div id="search-coin-note" class="text-[10px] text-gray-500 text-center mt-2">
+                يُحسب وقت الاختراق وحجم الشراء والبيع من ساعة الاختراق نفسها ويبقى ثابتاً طوال اليوم.
+            </div>
+        </div>
+
+        <!-- Current Day Volume & Dominance -->
+        <div class="bg-[#0b0e11] border border-[#2b313a] rounded-xl p-3.5 mb-4">
+            <div class="flex items-center justify-between text-[11px] mb-2">
+                <span class="text-gray-400 font-bold">حجم اليوم الحالي (يتصفر عند 00:00 UTC)</span>
+                <span id="hour-dominant" class="font-bold text-gray-300">--</span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-center mb-2">
+                <div class="bg-[#181a20] border border-emerald-500/20 rounded-lg py-1.5 px-2">
+                    <div class="text-[10px] text-emerald-400">تدفق صاعد</div>
+                    <div id="hour-buy-vol" class="text-xs font-mono font-bold text-white mt-0.5">--</div>
+                </div>
+                <div class="bg-[#181a20] border border-rose-500/20 rounded-lg py-1.5 px-2">
+                    <div class="text-[10px] text-rose-400">تدفق هابط</div>
+                    <div id="hour-sell-vol" class="text-xs font-mono font-bold text-white mt-0.5">--</div>
+                </div>
+            </div>
+            <div class="w-full h-1.5 bg-rose-500/40 rounded-full overflow-hidden flex">
+                <div id="hour-buy-bar" class="h-full bg-emerald-400 transition-all duration-300" style="width: 50%"></div>
+            </div>
+        </div>
+
+        <!-- Current Day Summary -->
+        <div class="bg-[#0b0e11] border border-[#2b313a] rounded-xl p-4 mb-4">
+            <div class="grid grid-cols-3 gap-2 text-center">
+                <div>
+                    <div class="text-[11px] text-gray-400">افتتاح اليوم</div>
+                    <div id="open-price" class="text-sm font-mono font-bold text-white mt-0.5">--</div>
+                </div>
+                <div class="border-x border-[#2b313a]">
+                    <div class="text-[11px] text-gray-400">السعر الآن</div>
+                    <div id="curr-price" class="text-sm font-mono font-bold text-yellow-400 mt-0.5">--</div>
+                </div>
+                <div>
+                    <div class="text-[11px] text-gray-400">أدنى قاع لليوم</div>
+                    <div id="actual-low" class="text-sm font-mono font-bold text-rose-400 mt-0.5">--</div>
+                </div>
+            </div>
+
+            <div id="smart-path-box" class="mt-3 pt-3 border-t border-[#2b313a] rounded-lg p-2.5 text-xs font-bold text-center bg-[#181a20]">
+                جاري تحليل مسار القاع...
+            </div>
+            <div id="smart-path-reason" class="text-[11px] text-gray-400 text-center mt-1.5 leading-relaxed">
+                --
+            </div>
+
+            <div id="push-expectation-box" class="mt-2.5 pt-2.5 border-t border-[#2b313a]/80 rounded-lg p-2.5 text-[11px] text-center bg-[#181a20]/70 leading-relaxed">
+                <div id="push-expectation-title" class="font-bold text-gray-200">مقياس مدى الارتفاع المتوقع لليوم: --</div>
+                <div id="push-expectation-reason" class="text-gray-400 mt-1">--</div>
+            </div>
+
+            <div id="res-status-box" class="mt-2.5 pt-2.5 border-t border-[#2b313a]/80 text-[11px] text-center font-bold text-sky-400 leading-relaxed">
+                فحص وصول السعر إلى مناطق المقاومة...
+            </div>
+
+            <div id="event-signal-line" class="mt-2 pt-2 border-t border-[#2b313a]/70 text-[11px] text-center font-bold text-gray-300 leading-relaxed">
+                متابعة كسر افتتاح اليوم ثم اختراقه صعوداً...
+            </div>
+            <div id="high-above-open-line" class="mt-1.5 text-[11px] text-center font-mono text-emerald-400 leading-relaxed">
+                أعلى سعر بعد اختراق الافتتاح: --
+            </div>
+        </div>
+
+        <!-- Simulated Trades Tracker (3 Core Small-Cap Coins Only) -->
+        <div class="bg-[#0b0e11] border border-[#2b313a] rounded-xl p-3.5 mb-4">
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <div>
+                    <div class="text-xs font-black text-white">🤖 صفقات وهمية تلقائية (DOGE • ADA • TRX فقط)</div>
+                    <div class="text-[10px] text-gray-400 mt-0.5">صفقة واحدة يومياً لكل عملة ($1,000) • هدف: +$70 • حماية 50% بعد قمة $15</div>
+                </div>
+                <button onclick="clearPaperTrades()" class="shrink-0 text-[10px] bg-[#181a20] hover:bg-[#232730] text-rose-400 border border-rose-500/30 px-2.5 py-1 rounded-lg cursor-pointer transition">تصفير اليوم</button>
+            </div>
+
+            <!-- Smart Exit Controls -->
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-[#181a20] border border-[#2b313a] rounded-lg p-2 mb-2.5 text-[10px]">
+                <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
+                    <input id="trail-guard-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
+                    <span>حماية ربح: يغلق إذا تراجع الربح إلى 50% من أعلى قمة ربح (بعد حد $15)</span>
+                </label>
+                <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
+                    <input id="rebreak-guard-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
+                    <span>إغلاق وحماية عند كسر افتتاح اليوم مجدداً</span>
+                </label>
+                <label class="flex items-center gap-1.5 text-gray-300 cursor-pointer select-none">
+                    <input id="close-at-hour-end-toggle" type="checkbox" checked onchange="saveExitSettings()" class="accent-yellow-500 rounded">
+                    <span>إغلاق نهاية اليوم (23:59 UTC)</span>
+                </label>
+            </div>
+
+            <!-- Final End-of-Day Combined Profit Summary -->
+            <div class="bg-[#181a20] border border-emerald-500/30 rounded-lg p-2.5 mb-2.5 flex items-center justify-between gap-2">
+                <div>
+                    <div class="text-[10px] text-gray-400">المجموع النهائي لأرباح اليوم (DOGE + ADA + TRX • 1D)</div>
+                    <div id="paper-combined-breakdown" class="text-[10px] font-mono text-gray-400 mt-0.5">DOGE: $0.00 • ADA: $0.00 • TRX: $0.00</div>
+                </div>
+                <div id="paper-final-total-pnl" class="text-sm font-mono font-black text-emerald-400">$0.00</div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2 text-center mb-3">
+                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2">
+                    <div class="text-[10px] text-gray-400">ربح اليوم المحقق</div>
+                    <div id="paper-realized-pnl" class="text-xs font-mono font-bold text-emerald-400 mt-0.5">$0.00</div>
+                </div>
+                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2">
+                    <div class="text-[10px] text-gray-400">ربح/خسارة مفتوحة</div>
+                    <div id="paper-floating-pnl" class="text-xs font-mono font-bold text-yellow-400 mt-0.5">$0.00</div>
+                </div>
+                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2">
+                    <div class="text-[10px] text-gray-400">إجمالي صفقات اليوم</div>
+                    <div id="paper-total-count" class="text-xs font-mono font-bold text-white mt-0.5">0</div>
+                </div>
+            </div>
+
+            <div id="paper-trades-list" class="space-y-2 max-h-60 overflow-y-auto text-[11px]">
+                <div class="text-center text-gray-500 py-2">بانتظار دخول اليوم (مرة واحدة لكل عملة ≤ $1 • 1D)...</div>
+            </div>
+        </div>
+
+        <!-- 3 Potential Reversal Zones -->
+        <div class="text-xs font-bold text-gray-300 mb-2">مناطق القيعان المحتملة (الدعم)</div>
+        <div class="space-y-3 mb-5">
+            <div id="zone-light" class="bg-[#0b0e11] border border-emerald-500/40 rounded-xl p-3.5 transition">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <div class="text-xs font-bold text-emerald-400">1. قاع ارتداد مبكر / خفيف</div>
+                        <div class="text-[11px] text-gray-400 mt-0.5">متوسط الهبوط أسفل الافتتاح في الأيام الصاعدة</div>
+                    </div>
+                    <div class="text-left">
+                        <div id="low-light" class="text-lg font-mono font-black text-white">--</div>
+                        <div id="diff-light" class="text-[11px] font-mono text-emerald-400">--</div>
+                    </div>
+                </div>
+                <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
+                    <span id="liq-light-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="liq-light-dom" class="font-bold text-gray-300">سيولة القاع: --</span>
+                    <span id="liq-light-sell" class="font-mono text-rose-400">هبوط: --</span>
+                </div>
+            </div>
+
+            <div id="zone-mid" class="bg-[#0b0e11] border border-yellow-500/40 rounded-xl p-3.5 transition">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <div class="text-xs font-bold text-yellow-400">2. قاع ارتداد متوسط</div>
+                        <div class="text-[11px] text-gray-400 mt-0.5">متوسط الهبوط أسفل الافتتاح (آخر 25 يوماً)</div>
+                    </div>
+                    <div class="text-left">
+                        <div id="low-mid" class="text-lg font-mono font-black text-white">--</div>
+                        <div id="diff-mid" class="text-[11px] font-mono text-yellow-400">--</div>
+                    </div>
+                </div>
+                <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
+                    <span id="liq-mid-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="liq-mid-dom" class="font-bold text-gray-300">سيولة القاع: --</span>
+                    <span id="liq-mid-sell" class="font-mono text-rose-400">هبوط: --</span>
+                </div>
+            </div>
+
+            <div id="zone-deep" class="bg-[#0b0e11] border border-rose-500/40 rounded-xl p-3.5 transition">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <div class="text-xs font-bold text-rose-400">3. قاع ارتداد عميق / موجة هبوط حادة</div>
+                        <div class="text-[11px] text-gray-400 mt-0.5">يأخذ في الاعتبار أعمق هبوط حديث وقاع اليوم السابق</div>
+                    </div>
+                    <div class="text-left">
+                        <div id="low-deep" class="text-lg font-mono font-black text-white">--</div>
+                        <div id="diff-deep" class="text-[11px] font-mono text-rose-400">--</div>
+                    </div>
+                </div>
+                <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
+                    <span id="liq-deep-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="liq-deep-dom" class="font-bold text-gray-300">سيولة القاع: --</span>
+                    <span id="liq-deep-sell" class="font-mono text-rose-400">هبوط: --</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 3 Potential Resistance Zones -->
+        <div class="text-xs font-bold text-gray-300 mb-2">مناطق المقاومة المحتملة لوصول السعر</div>
+        <div class="space-y-3 mb-4">
+            <div id="res-light" class="bg-[#0b0e11] border border-sky-500/40 rounded-xl p-3.5 transition">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <div class="text-xs font-bold text-sky-400">1. مقاومة أولى / صعود خفيف</div>
+                        <div class="text-[11px] text-gray-400 mt-0.5">متوسط الصعود فوق الافتتاح في الأيام الهابطة/المرتدة</div>
+                    </div>
+                    <div class="text-left">
+                        <div id="high-light" class="text-lg font-mono font-black text-white">--</div>
+                        <div id="rdiff-light" class="text-[11px] font-mono text-sky-400">--</div>
+                    </div>
+                </div>
+                <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
+                    <span id="rliq-light-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="rliq-light-dom" class="font-bold text-gray-300">سيولة المقاومة: --</span>
+                    <span id="rliq-light-sell" class="font-mono text-rose-400">هبوط: --</span>
+                </div>
+            </div>
+
+            <div id="res-mid" class="bg-[#0b0e11] border border-indigo-500/40 rounded-xl p-3.5 transition">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <div class="text-xs font-bold text-indigo-400">2. مقاومة متوسطة</div>
+                        <div class="text-[11px] text-gray-400 mt-0.5">متوسط الصعود فوق الافتتاح (آخر 25 يوماً)</div>
+                    </div>
+                    <div class="text-left">
+                        <div id="high-mid" class="text-lg font-mono font-black text-white">--</div>
+                        <div id="rdiff-mid" class="text-[11px] font-mono text-indigo-400">--</div>
+                    </div>
+                </div>
+                <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
+                    <span id="rliq-mid-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="rliq-mid-dom" class="font-bold text-gray-300">سيولة المقاومة: --</span>
+                    <span id="rliq-mid-sell" class="font-mono text-rose-400">هبوط: --</span>
+                </div>
+            </div>
+
+            <div id="res-deep" class="bg-[#0b0e11] border border-purple-500/40 rounded-xl p-3.5 transition">
+                <div class="flex justify-between items-center">
+                    <div>
+                        <div class="text-xs font-bold text-purple-400">3. مقاومة عليا / موجة صعود قوية</div>
+                        <div class="text-[11px] text-gray-400 mt-0.5">يأخذ في الاعتبار أقصى صعود حديث وقمة اليوم السابق</div>
+                    </div>
+                    <div class="text-left">
+                        <div id="high-deep" class="text-lg font-mono font-black text-white">--</div>
+                        <div id="rdiff-deep" class="text-[11px] font-mono text-purple-400">--</div>
+                    </div>
+                </div>
+                <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
+                    <span id="rliq-deep-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="rliq-deep-dom" class="font-bold text-gray-300">سيولة المقاومة: --</span>
+                    <span id="rliq-deep-sell" class="font-mono text-rose-400">هبوط: --</span>
+                </div>
+            </div>
+        </div>
+
+        <p class="text-[11px] text-gray-500 leading-relaxed">
+            ملاحظة: عندما يكسر السعر المستوى الثالث للأسفل، فهذا يعني أن موجة الهبوط أقوى من المتوسط المعتاد ويجب مراقبة توقف الهبوط الفعلي على الشارت.
+        </p>
+    </div>
+
+    <script>
+        const AUTO_INTERVAL_MS = 1000;
+        const FETCH_TIMEOUT_MS = 5000;
+        const STARTUP_GRACE_MS = 20000;
+        const CLIENT_BOOT_TIME = Date.now();
+        const SERVER_API_URL = '/api/radar';
+        const COOLDOWN_MS = 60000;
+        const CONFIRM_TICKS_REQUIRED = 2;
+        const MAX_SYMBOL_PRICE_USD = 1.0;
+        const MAX_TRADES_PER_PERIOD = 1;
+        const SEARCH_NOTIONAL_USD = 1000;
+
+        const PAPER_TARGETS = {
+            DOGEUSDT: { label: 'DOGE', timeframe: '1d', notionalUsd: 1000, tpUsd: 70, minTrailPeakUsd: 15, maxPriceUsd: MAX_SYMBOL_PRICE_USD, maxTradesPerPeriod: MAX_TRADES_PER_PERIOD },
+            ADAUSDT: { label: 'ADA', timeframe: '1d', notionalUsd: 1000, tpUsd: 70, minTrailPeakUsd: 15, maxPriceUsd: MAX_SYMBOL_PRICE_USD, maxTradesPerPeriod: MAX_TRADES_PER_PERIOD },
+            TRXUSDT: { label: 'TRX', timeframe: '1d', notionalUsd: 1000, tpUsd: 70, minTrailPeakUsd: 15, maxPriceUsd: MAX_SYMBOL_PRICE_USD, maxTradesPerPeriod: MAX_TRADES_PER_PERIOD }
+        };
+        const ACTIVE_SYMBOLS = Object.keys(PAPER_TARGETS);
+        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v19';
+        const DEFAULT_SETTINGS = { trailGuard: true, rebreakGuard: true, closeAtHourEnd: true, closeAtFirstRes: true };
+
+        let isFetching = false;
+        let loopTimer = null;
+        let clockTimer = null;
+        let resumeTimer = null;
+        let activeSymbolKey = null;
+        let activePeriodStartTime = null;
+        let seenDipBelowOpen = false;
+        let seenBreakAboveOpen = false;
+        let brokeOpenThenReclaimed = false;
+        let highestAfterReclaim = null;
+        let seenLowBreak = false;
+        let lowestRecordedInPeriod = null;
+
+        // بيانات ساعة الاختراق وحجم الشراء والبيع في تلك الساعة تحديداً (ثابتة طوال اليوم)
+        let searchedPhase = 'INIT';
+        let searchedDipCount = 0;
+        let searchedReclaimCount = 0;
+        let searchedBreakoutLocked = false;
+        let searchedBreakoutHourLabel = null;
+        let searchedBreakoutHourBuyVol = null;
+        let searchedBreakoutHourSellVol = null;
+        let searchedPeakProfitUsd = 0;
+        let searchedPeakProfitPct = 0;
+        let searchedPeakPrice = null;
+
+        const botWatchers = {};
+        const latestBotPrices = {};
+        const latestBotResistances = {};
+        ACTIVE_SYMBOLS.forEach(s => {
+            botWatchers[s] = { timeframe: '1d', periodOpenTime: null, dippedBelowOpen: false, armedForReclaim: false, reclaimConfirmTicks: 0, buyDominant: false, cycleCount: 0, lastCloseAt: 0 };
+            latestBotPrices[s] = null;
+            latestBotResistances[s] = null;
+        });
+
+        async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+            const controller = new AbortController();
+            const timerId = setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                const merged = Object.assign({}, options, { signal: controller.signal });
+                return await fetch(url, merged);
+            } finally {
+                clearTimeout(timerId);
+            }
+        }
+
+        function getUtcDayKey() {
+            return new Date().toISOString().slice(0, 10);
+        }
+
+        function loadPaperState() {
+            const today = getUtcDayKey();
+            try {
+                const raw = localStorage.getItem(PAPER_STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && parsed.dayKey === today && Array.isArray(parsed.trades)) {
+                        const filtered = parsed.trades.filter(t => t && ACTIVE_SYMBOLS.includes(t.symbol));
+                        return {
+                            dayKey: today,
+                            trades: filtered,
+                            settings: Object.assign({}, DEFAULT_SETTINGS, parsed.settings || {})
+                        };
+                    }
+                }
+            } catch (e) {
+                console.error(e);
+            }
+            const fresh = { dayKey: today, trades: [], settings: Object.assign({}, DEFAULT_SETTINGS) };
+            savePaperState(fresh);
+            return fresh;
+        }
+
+        function savePaperState(stateObj) {
+            try {
+                localStorage.setItem(PAPER_STORAGE_KEY, JSON.stringify(stateObj));
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        let paperState = loadPaperState();
+
+        function syncExitControlsUI() {
+            const s = paperState.settings || DEFAULT_SETTINGS;
+            const trailEl = document.getElementById('trail-guard-toggle');
+            const rebreakEl = document.getElementById('rebreak-guard-toggle');
+            const endEl = document.getElementById('close-at-hour-end-toggle');
+            if (trailEl) trailEl.checked = Boolean(s.trailGuard);
+            if (rebreakEl) rebreakEl.checked = Boolean(s.rebreakGuard);
+            if (endEl) endEl.checked = Boolean(s.closeAtHourEnd);
+        }
+
+        function saveExitSettings() {
+            const trailEl = document.getElementById('trail-guard-toggle');
+            const rebreakEl = document.getElementById('rebreak-guard-toggle');
+            const endEl = document.getElementById('close-at-hour-end-toggle');
+            paperState.settings = {
+                trailGuard: trailEl ? trailEl.checked : true,
+                closeAtFirstRes: true,
+                rebreakGuard: rebreakEl ? rebreakEl.checked : true,
+                closeAtHourEnd: endEl ? endEl.checked : true
+            };
+            savePaperState(paperState);
+            syncWithServer('settings');
+        }
+
+        function ensureCurrentDayState() {
+            const today = getUtcDayKey();
+            if (paperState.dayKey !== today) {
+                paperState = {
+                    dayKey: today,
+                    trades: [],
+                    settings: Object.assign({}, DEFAULT_SETTINGS, paperState.settings || {})
+                };
+                savePaperState(paperState);
+            }
+        }
+
+        async function clearPaperTrades() {
+            paperState = {
+                dayKey: getUtcDayKey(),
+                trades: [],
+                settings: Object.assign({}, DEFAULT_SETTINGS, paperState.settings || {})
+            };
+            savePaperState(paperState);
+            renderPaperTrades();
+            await syncWithServer('reset');
+        }
+
+        async function syncWithServer(action = 'tick') {
+            const badge = document.getElementById('mode-badge');
+            if (!SERVER_API_URL) {
+                badge.innerText = 'تحديث تلقائي كل 1 ثانية • وضع محلي';
+                return;
+            }
+            try {
+                const resp = await fetchWithTimeout(SERVER_API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        action,
+                        dayKey: paperState.dayKey,
+                        settings: paperState.settings,
+                        trades: paperState.trades,
+                        prices: latestBotPrices
+                    })
+                }, FETCH_TIMEOUT_MS);
+                if (!resp.ok) throw new Error('Server sync failed');
+                const serverData = await resp.json();
+                if (serverData && Array.isArray(serverData.trades)) {
+                    paperState.trades = serverData.trades.filter(t => t && ACTIVE_SYMBOLS.includes(t.symbol));
+                    if (serverData.prices) Object.assign(latestBotPrices, serverData.prices);
+                    if (serverData.resistances) Object.assign(latestBotResistances, serverData.resistances);
+                    if (serverData.watchers) Object.assign(botWatchers, serverData.watchers);
+                    if (serverData.settings) {
+                        paperState.settings = Object.assign({}, DEFAULT_SETTINGS, serverData.settings);
+                        syncExitControlsUI();
+                    }
+                    savePaperState(paperState);
+                    renderPaperTrades();
+                }
+                badge.innerText = 'تحديث تلقائي كل 1 ثانية • متصل بالسيرفر';
+            } catch (e) {
+                badge.innerText = 'تحديث تلقائي كل 1 ثانية • احتياطي محلي';
+            }
+        }
+
+        function formatSignedUsd(val) {
+            const sign = val >= 0 ? '+' : '-';
+            return `${sign}$${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        }
+
+        function formatCoinPrice(n) {
+            const num = Number(n);
+            if (!Number.isFinite(num)) return '--';
+            const decimals = num >= 100 ? 2 : (num >= 1 ? 4 : 6);
+            return '$' + num.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+        }
+
+        function formatHourSlotLabel(openTimeMs) {
+            const startDate = new Date(Number(openTimeMs));
+            const endDate = new Date(Number(openTimeMs) + 3600000);
+            const utcStart = startDate.toISOString().slice(11, 16);
+            const utcEnd = endDate.toISOString().slice(11, 16);
+            const localStart = startDate.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+            return `${localStart} (${utcStart}–${utcEnd} UTC)`;
+        }
+
+        // فحص شموع الساعة لليوم الحالي لتحديد الساعة التي اخترق فيها السعر افتتاح اليوم وتثبيت شراء/بيع تلك الساعة
+        async function resolveBreakoutFromHourlyCandles(sym, dayOpenTimeMs, dayOpenPrice) {
+            if (searchedBreakoutLocked) return;
+            try {
+                const nowHoursToday = new Date().getUTCHours() + 2;
+                const limit = Math.min(48, Math.max(4, nowHoursToday));
+                const r = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1h&limit=${limit}`, {}, FETCH_TIMEOUT_MS);
+                const hourlyList = await r.json();
+                if (!Array.isArray(hourlyList) || !hourlyList.length) return;
+
+                const todayHours = hourlyList.filter(k => Number(k[0]) >= Number(dayOpenTimeMs));
+                if (!todayHours.length) return;
+
+                let phase = 'INIT';
+                let dips = 0;
+                let reclaims = 0;
+                let firstBreakoutCandle = null;
+
+                for (let i = 0; i < todayHours.length; i++) {
+                    const k = todayHours[i];
+                    const kOpen = parseFloat(k[1]);
+                    const kHigh = parseFloat(k[2]);
+                    const kLow = parseFloat(k[3]);
+                    const kClose = parseFloat(k[4]);
+
+                    const touchedBelowOpen = (kLow < dayOpenPrice) || (kOpen < dayOpenPrice) || (kClose < dayOpenPrice);
+                    const crossedAboveOpen = (kHigh >= dayOpenPrice) || (kClose >= dayOpenPrice);
+
+                    if (kClose < dayOpenPrice) {
+                        if (phase !== 'BELOW') {
+                            phase = 'BELOW';
+                            dips += 1;
+                        }
+                    } else if (crossedAboveOpen) {
+                        if (phase === 'BELOW' || (phase === 'INIT' && touchedBelowOpen)) {
+                            phase = 'ABOVE';
+                            reclaims += 1;
+                            if (!firstBreakoutCandle) {
+                                firstBreakoutCandle = k;
+                            }
+                        } else if (phase === 'INIT') {
+                            phase = 'ABOVE';
+                        }
+                    }
+                }
+
+                if (dips > searchedDipCount) searchedDipCount = dips;
+                if (reclaims > searchedReclaimCount) searchedReclaimCount = reclaims;
+
+                if (firstBreakoutCandle && !searchedBreakoutLocked) {
+                    const hVols = calcCandleVolumesV5(firstBreakoutCandle);
+                    searchedBreakoutLocked = true;
+                    searchedBreakoutHourLabel = formatHourSlotLabel(firstBreakoutCandle[0]);
+                    searchedBreakoutHourBuyVol = hVols.buyVol;
+                    searchedBreakoutHourSellVol = hVols.sellVol;
+                }
+            } catch (e) {
+                if (e.name !== 'AbortError') console.error(e);
+            }
+        }
+
+        function updateSearchCoinCard(sym, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol) {
+            const badgeEl = document.getElementById('search-coin-badge');
+            const statusEl = document.getElementById('search-reclaim-status');
+            const verdictEl = document.getElementById('breakout-verdict-box');
+            const nowUsdEl = document.getElementById('search-now-usd');
+            const nowPctEl = document.getElementById('search-now-pct');
+            const peakUsdEl = document.getElementById('search-peak-usd');
+            const peakPctEl = document.getElementById('search-peak-pct');
+            const timeEl = document.getElementById('breakout-time-val');
+            const volEl = document.getElementById('breakout-vol-val');
+            const cyclesEl = document.getElementById('breakout-cycles-val');
+            const strengthEl = document.getElementById('strength-above-low-val');
+            const noteEl = document.getElementById('search-coin-note');
+
+            badgeEl.innerText = sym;
+
+            if (currPrice < openPrice) {
+                if (searchedPhase !== 'BELOW_OPEN') {
+                    searchedPhase = 'BELOW_OPEN';
+                    searchedDipCount += 1;
+                }
+            } else if (currPrice >= openPrice && !searchedBreakoutLocked) {
+                if (searchedPhase === 'BELOW_OPEN' || (searchedPhase === 'INIT' && actualLow < openPrice)) {
+                    searchedPhase = 'ABOVE_OPEN';
+                    searchedReclaimCount = Math.max(searchedReclaimCount, 1);
+                    searchedBreakoutLocked = true;
+                    searchedBreakoutHourLabel = formatHourSlotLabel(Date.now());
+                    searchedBreakoutHourBuyVol = Number(buyVol);
+                    searchedBreakoutHourSellVol = Number(sellVol);
+                } else if (searchedPhase === 'INIT') {
+                    searchedPhase = 'ABOVE_OPEN';
+                }
+            }
+
+            const dipped = actualLow < openPrice || currPrice < openPrice || searchedDipCount > 0;
+            const hasReclaimed = (dipped && Math.max(currPrice, actualHigh) > openPrice) || searchedReclaimCount > 0 || searchedBreakoutLocked;
+            const reclaimedNow = dipped && currPrice >= openPrice;
+            const peakPrice = Math.max(currPrice, actualHigh);
+
+            if (hasReclaimed && peakPrice > openPrice && openPrice > 0) {
+                const candidatePct = ((peakPrice - openPrice) / openPrice) * 100;
+                const candidateUsd = (candidatePct / 100) * SEARCH_NOTIONAL_USD;
+                if (candidateUsd > searchedPeakProfitUsd) {
+                    searchedPeakProfitUsd = candidateUsd;
+                    searchedPeakProfitPct = candidatePct;
+                    searchedPeakPrice = peakPrice;
+                }
+            }
+
+            const nowPct = openPrice > 0 ? ((currPrice - openPrice) / openPrice) * 100 : 0;
+            const nowUsd = (nowPct / 100) * SEARCH_NOTIONAL_USD;
+
+            nowUsdEl.innerText = formatSignedUsd(nowUsd);
+            nowUsdEl.className = `text-sm font-mono font-black mt-0.5 ${nowUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+            nowPctEl.innerText = `${nowPct >= 0 ? '+' : ''}${nowPct.toFixed(2)}%`;
+
+            if (searchedPeakProfitUsd > 0 && searchedPeakPrice !== null) {
+                peakUsdEl.innerText = formatSignedUsd(searchedPeakProfitUsd);
+                peakUsdEl.className = 'text-sm font-mono font-black text-emerald-400 mt-0.5';
+                peakPctEl.innerText = `+${searchedPeakProfitPct.toFixed(2)}% (قمة ${formatCoinPrice(searchedPeakPrice)})`;
+            } else {
+                peakUsdEl.innerText = '$0.00';
+                peakUsdEl.className = 'text-sm font-mono font-black text-gray-400 mt-0.5';
+                peakPctEl.innerText = 'لم يسجل صعوداً فوق الافتتاح بعد';
+            }
+
+            timeEl.innerText = searchedBreakoutHourLabel || (hasReclaimed ? 'تم الاختراق اليوم' : 'لم يخترق بعد');
+            timeEl.className = `font-mono font-bold ${hasReclaimed ? 'text-yellow-400' : 'text-gray-500'}`;
+
+            // عرض شراء وبيع ساعة الاختراق تحديداً وتجميدها نهائياً حتى نهاية اليوم
+            if (searchedBreakoutLocked && searchedBreakoutHourBuyVol !== null && searchedBreakoutHourSellVol !== null) {
+                const lockedBuy = searchedBreakoutHourBuyVol;
+                const lockedSell = searchedBreakoutHourSellVol;
+                const totalRef = lockedBuy + lockedSell;
+                const buySharePct = totalRef > 0 ? Math.round((lockedBuy / totalRef) * 100) : 50;
+                const sellSharePct = 100 - buySharePct;
+
+                volEl.innerText = `شراء ${formatVol(lockedBuy)} (${buySharePct}%) / بيع ${formatVol(lockedSell)} (${sellSharePct}%)`;
+                if (lockedBuy > lockedSell) {
+                    volEl.className = 'font-mono font-bold text-emerald-400';
+                    verdictEl.className = 'text-xs font-black text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded-lg p-2.5 text-center mb-2.5';
+                    verdictEl.innerText = `🟢 وقت الاختراق (${searchedBreakoutHourLabel}): شراء أكبر من البيع (${buySharePct}% شراء مقابل ${sellSharePct}% بيع)`;
+                } else {
+                    volEl.className = 'font-mono font-bold text-rose-400';
+                    verdictEl.className = 'text-xs font-black text-rose-300 bg-rose-500/15 border border-rose-500/40 rounded-lg p-2.5 text-center mb-2.5';
+                    verdictEl.innerText = `🔴 وقت الاختراق (${searchedBreakoutHourLabel}): شراء أقل من البيع (${buySharePct}% شراء مقابل ${sellSharePct}% بيع)`;
+                }
+            } else {
+                volEl.innerText = '--';
+                volEl.className = 'font-mono font-bold text-gray-500';
+                verdictEl.className = 'text-xs font-black text-gray-400 bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5 text-center mb-2.5';
+                verdictEl.innerText = '⏳ لم يخترق الافتتاح اليوم لتحديد حجم الشراء والبيع في ساعة الاختراق';
+            }
+
+            cyclesEl.innerText = `كسر: ${searchedDipCount} • اختراق: ${searchedReclaimCount}`;
+
+            const aboveLowPct = actualLow > 0 ? ((currPrice - actualLow) / actualLow) * 100 : 0;
+            if (currPrice > openPrice && buyVol > sellVol && aboveLowPct >= 0.8) {
+                strengthEl.innerText = `💪 قوية فوق القاع (+${aboveLowPct.toFixed(2)}%) والشراء أعلى`;
+                strengthEl.className = 'font-bold text-emerald-400';
+            } else if (currPrice > actualLow && buyVol > sellVol) {
+                strengthEl.innerText = `🟢 متماسكة فوق القاع (+${aboveLowPct.toFixed(2)}%) وتفوق للشراء`;
+                strengthEl.className = 'font-bold text-sky-400';
+            } else if (currPrice < openPrice && searchedPeakProfitUsd > 0) {
+                strengthEl.innerText = `🔥 حققت قمة ربح +$${searchedPeakProfitUsd.toFixed(2)} ثم كسرت تحت الافتتاح`;
+                strengthEl.className = 'font-bold text-rose-400';
+            } else if (currPrice < openPrice) {
+                strengthEl.innerText = `🔻 تحت الافتتاح (+${aboveLowPct.toFixed(2)}% عن القاع)`;
+                strengthEl.className = 'font-bold text-rose-400';
+            } else {
+                strengthEl.innerText = `🟡 صعود حذر (+${aboveLowPct.toFixed(2)}% عن القاع) — البيع أعلى`;
+                strengthEl.className = 'font-bold text-amber-300';
+            }
+
+            if (reclaimedNow) {
+                statusEl.className = 'text-[11px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2 text-center mb-2';
+                statusEl.innerText = `✅ كسر الافتتاح (${formatCoinPrice(openPrice)}) ثم اخترقه صعوداً — السعر الآن فوق الافتتاح`;
+            } else if (hasReclaimed && currPrice < openPrice) {
+                statusEl.className = 'text-[11px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2 text-center mb-2';
+                statusEl.innerText = `⚠️ اخترق الافتتاح وحقق قمة ربح +$${searchedPeakProfitUsd.toFixed(2)} ثم عاد وكسر تحت الافتتاح`;
+            } else if (currPrice < openPrice) {
+                statusEl.className = 'text-[11px] font-bold text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2 text-center mb-2';
+                statusEl.innerText = `🔻 السعر تحت افتتاح اليوم (${formatCoinPrice(openPrice)})`;
+            } else {
+                statusEl.className = 'text-[11px] font-bold text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded-lg p-2 text-center mb-2';
+                statusEl.innerText = `ℹ️ السعر فوق افتتاح اليوم (${formatCoinPrice(openPrice)})`;
+            }
+
+            const priceTag = currPrice <= 1.0 ? 'سعرها ≤ $1' : 'سعرها أعلى من $1';
+            noteEl.innerText = `${priceTag} • حجم ساعة الاختراق مقفل ولا يتغير حتى نهاية اليوم.`;
+        }
+
+        function processBotForSymbol(sym, periodOpenTime, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol, firstResistance = null) {
+            ensureCurrentDayState();
+            const cfg = PAPER_TARGETS[sym];
+            if (!cfg) return;
+
+            latestBotPrices[sym] = currPrice;
+            if (Number.isFinite(firstResistance)) {
+                latestBotResistances[sym] = firstResistance;
+            }
+            const activeFirstRes = Number.isFinite(firstResistance) ? firstResistance : latestBotResistances[sym];
+            const watcher = botWatchers[sym];
+
+            if (watcher.periodOpenTime !== periodOpenTime) {
+                watcher.timeframe = '1d';
+                watcher.periodOpenTime = periodOpenTime;
+                watcher.dippedBelowOpen = false;
+                watcher.armedForReclaim = false;
+                watcher.reclaimConfirmTicks = 0;
+                watcher.cycleCount = 0;
+                watcher.lastCloseAt = 0;
+            }
+
+            const nowMs = Date.now();
+            const now = new Date(nowMs);
+            const isNearPeriodEnd = (now.getUTCHours() === 23 && now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55);
+            const isInStartupGrace = (nowMs - CLIENT_BOOT_TIME) < STARTUP_GRACE_MS;
+            const settings = Object.assign({}, DEFAULT_SETTINGS, paperState.settings || {});
+            const buyHigherThanSell = buyVol > sellVol;
+            watcher.buyDominant = buyHigherThanSell;
+
+            const belowOpenNow = currPrice < openPrice;
+            if (belowOpenNow) {
+                watcher.reclaimConfirmTicks = 0;
+                if (!isInStartupGrace) {
+                    watcher.dippedBelowOpen = true;
+                    watcher.armedForReclaim = true;
+                }
+            } else if (watcher.armedForReclaim && currPrice >= openPrice && buyHigherThanSell) {
+                watcher.reclaimConfirmTicks = (watcher.reclaimConfirmTicks || 0) + 1;
+            } else if (!isInStartupGrace && actualLow < openPrice && !watcher.armedForReclaim) {
+                watcher.dippedBelowOpen = true;
+                watcher.armedForReclaim = true;
+                watcher.reclaimConfirmTicks = currPrice >= openPrice && buyHigherThanSell ? 1 : 0;
+            }
+
+            let changed = false;
+
+            const closeTrade = (t, reason, pnlValue) => {
+                t.status = 'CLOSED';
+                t.closeReason = reason;
+                t.exitPrice = currPrice;
+                t.realizedPnl = Number(pnlValue.toFixed(2));
+                t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+                watcher.lastCloseAt = nowMs;
+                changed = true;
+            };
+
+            paperState.trades.forEach(t => {
+                if (t.symbol === sym && t.status === 'OPEN') {
+                    const floatingPnl = (currPrice - t.entryPrice) * t.qty;
+
+                    if (typeof t.peakPnl !== 'number' || floatingPnl > t.peakPnl) {
+                        t.peakPnl = floatingPnl;
+                        changed = true;
+                    }
+
+                    if (floatingPnl >= t.tpUsd) {
+                        closeTrade(t, 'هدف كامل', cfg.tpUsd);
+                        watcher.armedForReclaim = false;
+                        watcher.reclaimConfirmTicks = 0;
+                        return;
+                    }
+
+                    const minTrailPeak = cfg.minTrailPeakUsd || 0;
+                    if (settings.trailGuard && t.peakPnl >= minTrailPeak && t.peakPnl > 0) {
+                        const halfTarget = t.peakPnl * 0.5;
+                        if (floatingPnl <= halfTarget) {
+                            closeTrade(t, `حماية 50% (قمة $${t.peakPnl.toFixed(2)} ← حد $${halfTarget.toFixed(2)})`, floatingPnl);
+                            watcher.armedForReclaim = false;
+                            watcher.reclaimConfirmTicks = 0;
+                            return;
+                        }
+                    }
+
+                    if (settings.rebreakGuard && belowOpenNow) {
+                        closeTrade(t, 'تراجع تحت افتتاح اليوم (حماية)', floatingPnl);
+                        watcher.reclaimConfirmTicks = 0;
+                        watcher.armedForReclaim = false;
+                        return;
+                    }
+
+                    if (settings.closeAtHourEnd && isNearPeriodEnd) {
+                        closeTrade(t, 'نهاية اليوم', floatingPnl);
+                        watcher.armedForReclaim = false;
+                        watcher.reclaimConfirmTicks = 0;
+                    }
+                }
+            });
+
+            const maxTradesCap = cfg.maxTradesPerPeriod || MAX_TRADES_PER_PERIOD;
+            const underPeriodTradeCap = (watcher.cycleCount || 0) < maxTradesCap;
+            const isSmallCapEligible = !cfg.maxPriceUsd || currPrice <= cfg.maxPriceUsd;
+            const hasOpenTradeForSymbol = paperState.trades.some(t => t.symbol === sym && t.status === 'OPEN');
+            const reclaimedOpenAbove = watcher.dippedBelowOpen && currPrice >= openPrice && buyHigherThanSell && ((watcher.reclaimConfirmTicks || 0) >= CONFIRM_TICKS_REQUIRED);
+            const cooldownPassed = !watcher.lastCloseAt || ((nowMs - watcher.lastCloseAt) >= COOLDOWN_MS);
+            const canOpenFromReclaim = watcher.armedForReclaim && reclaimedOpenAbove;
+
+            if (!hasOpenTradeForSymbol && !isInStartupGrace && underPeriodTradeCap && isSmallCapEligible && cooldownPassed && canOpenFromReclaim && currPrice > 0 && !isNearPeriodEnd) {
+                watcher.armedForReclaim = false;
+                watcher.reclaimConfirmTicks = 0;
+                watcher.cycleCount += 1;
+                const maxSlippage = openPrice * 0.0005;
+                const entryPrice = ((currPrice - openPrice) <= maxSlippage) ? openPrice : currPrice;
+                const qty = Number((cfg.notionalUsd / entryPrice).toFixed(4));
+                const targetPrice = entryPrice + (cfg.tpUsd / qty);
+                paperState.trades.unshift({
+                    id: `${sym}_1d_${periodOpenTime}_${watcher.cycleCount}_${Date.now()}`,
+                    symbol: sym,
+                    label: cfg.label,
+                    timeframe: '1d',
+                    side: 'LONG',
+                    notionalUsd: cfg.notionalUsd,
+                    qty,
+                    cycle: watcher.cycleCount,
+                    isReentry: false,
+                    periodOpenTime,
+                    openPrice,
+                    firstResistance: activeFirstRes,
+                    entryPrice,
+                    targetPrice,
+                    tpUsd: cfg.tpUsd,
+                    minTrailPeakUsd: cfg.minTrailPeakUsd,
+                    peakPnl: 0,
+                    status: 'OPEN',
+                    closeReason: null,
+                    openedAt: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+                    closedAt: null,
+                    exitPrice: null,
+                    realizedPnl: null
+                });
+                changed = true;
+            }
+
+            if (changed) {
+                savePaperState(paperState);
+            }
+        }
+
+        function renderPaperTrades() {
+            ensureCurrentDayState();
+            const listEl = document.getElementById('paper-trades-list');
+            const realizedEl = document.getElementById('paper-realized-pnl');
+            const floatingEl = document.getElementById('paper-floating-pnl');
+            const countEl = document.getElementById('paper-total-count');
+            const finalTotalEl = document.getElementById('paper-final-total-pnl');
+            const breakdownEl = document.getElementById('paper-combined-breakdown');
+
+            let realizedSum = 0;
+            let floatingSum = 0;
+            const byCoin = { DOGE: 0, ADA: 0, TRX: 0 };
+
+            const activeTrades = paperState.trades.filter(t => t && ACTIVE_SYMBOLS.includes(t.symbol));
+
+            activeTrades.forEach(t => {
+                const coinKey = t.label || (t.symbol ? t.symbol.replace('USDT', '') : 'DOGE');
+                if (t.status === 'CLOSED') {
+                    const r = Number(t.realizedPnl || 0);
+                    realizedSum += r;
+                    if (byCoin[coinKey] !== undefined) byCoin[coinKey] += r;
+                } else if (t.status === 'OPEN') {
+                    const liveP = latestBotPrices[t.symbol] ?? t.entryPrice;
+                    const f = (liveP - t.entryPrice) * t.qty;
+                    floatingSum += f;
+                    if (byCoin[coinKey] !== undefined) byCoin[coinKey] += f;
+                }
+            });
+
+            const finalTotal = realizedSum + floatingSum;
+
+            realizedEl.innerText = formatSignedUsd(realizedSum);
+            realizedEl.className = `text-xs font-mono font-bold mt-0.5 ${realizedSum >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+
+            floatingEl.innerText = formatSignedUsd(floatingSum);
+            floatingEl.className = `text-xs font-mono font-bold mt-0.5 ${floatingSum >= 0 ? 'text-yellow-400' : 'text-rose-400'}`;
+
+            finalTotalEl.innerText = formatSignedUsd(finalTotal);
+            finalTotalEl.className = `text-sm font-mono font-black ${finalTotal >= 0 ? 'text-emerald-400' : 'text-rose-400'}`;
+
+            breakdownEl.innerText = `DOGE: ${formatSignedUsd(byCoin.DOGE)} • ADA: ${formatSignedUsd(byCoin.ADA)} • TRX: ${formatSignedUsd(byCoin.TRX)}`;
+
+            countEl.innerText = String(activeTrades.length);
+
+            if (!activeTrades.length) {
+                listEl.innerHTML = '<div class="text-center text-gray-500 py-2">بانتظار دخول اليوم (مرة واحدة لكل عملة ≤ $1 • 1D)...</div>';
+                return;
+            }
+
+            listEl.innerHTML = activeTrades.map(t => {
+                const isOpen = t.status === 'OPEN';
+                const liveP = latestBotPrices[t.symbol] ?? t.entryPrice;
+                const pnl = isOpen ? (liveP - t.entryPrice) * t.qty : Number(t.realizedPnl || 0);
+                const pnlClass = pnl >= 0 ? 'text-emerald-400' : 'text-rose-400';
+                const badge = isOpen
+                    ? '<span class="bg-yellow-500/15 text-yellow-300 border border-yellow-500/30 px-1.5 py-0.5 rounded text-[10px] font-bold">مفتوحة</span>'
+                    : `<span class="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded text-[10px] font-bold">مغلقة • ${t.closeReason || 'تلقائي'}</span>`;
+                const w = botWatchers[t.symbol];
+                const flowCond = w?.buyDominant
+                    ? '<span class="text-emerald-400">زخم صاعد أقوى</span>'
+                    : '<span class="text-amber-300">زخم هابط أقوى</span>';
+                const cycleInfo = `<span class="text-gray-400">دخول اليوم (${w?.cycleCount || 1}/${MAX_TRADES_PER_PERIOD})</span>`;
+
+                return `
+                    <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-1.5 font-bold text-white flex-wrap">
+                                <span>${t.label} ($${t.notionalUsd || 1000})</span>
+                                <span class="bg-sky-500/15 text-sky-300 border border-sky-500/30 px-1.5 py-0.5 rounded text-[9px] font-mono">1D يومي</span>
+                                ${badge}
+                            </div>
+                            <span class="font-mono font-black ${pnlClass}">${formatSignedUsd(pnl)}</span>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] text-gray-400 font-mono mt-1.5">
+                            <span>دخول: ${formatCoinPrice(t.entryPrice)}</span>
+                            <span>هدف: +$${t.tpUsd} • حماية: $${t.minTrailPeakUsd || 15}</span>
+                            <span>${isOpen ? `فتح ${t.openedAt}` : `إغلاق ${t.closedAt}`}</span>
+                        </div>
+                        <div class="flex items-center justify-between gap-2 text-[10px] mt-1 font-bold">
+                            ${flowCond}
+                            ${cycleInfo}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function pollTrackedBots(primarySym, primaryKlinePack, primaryFirstRes = null) {
+            if (document.hidden) return;
+            if (SERVER_API_URL) {
+                await syncWithServer('tick');
+                return;
+            }
+            await Promise.all(ACTIVE_SYMBOLS.map(async (sym) => {
+                if (document.hidden) return;
+                const cfg = PAPER_TARGETS[sym];
+                try {
+                    let data;
+                    let firstRes = null;
+                    if (sym === primarySym && primaryKlinePack) {
+                        data = primaryKlinePack;
+                        firstRes = primaryFirstRes;
+                    } else {
+                        const r = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${cfg.timeframe}&limit=26`, {}, FETCH_TIMEOUT_MS);
+                        data = await r.json();
+                        if (Array.isArray(data) && data.length >= 5) {
+                            const cCurr = data[data.length - 1];
+                            const cClosed = data.slice(0, -1);
+                            const cOpen = parseFloat(cCurr[1]);
+                            const bPushes = [];
+                            const aPushes = [];
+                            cClosed.forEach(c => {
+                                const p = Math.max(0, parseFloat(c[2]) - parseFloat(c[1]));
+                                aPushes.push(p);
+                                if (parseFloat(c[4]) < parseFloat(c[1])) bPushes.push(p);
+                            });
+                            const avgAllP = aPushes.reduce((a, b) => a + b, 0) / Math.max(1, aPushes.length);
+                            const avgBearP = bPushes.length ? bPushes.reduce((a, b) => a + b, 0) / bPushes.length : avgAllP * 0.4;
+                            firstRes = cOpen + avgBearP;
+                        }
+                    }
+                    if (!Array.isArray(data) || data.length < 1) return;
+                    const curr = data[data.length - 1];
+                    const periodOpenTime = Number(curr[0]);
+                    const openPrice = parseFloat(curr[1]);
+                    const actualHigh = parseFloat(curr[2]);
+                    const actualLow = parseFloat(curr[3]);
+                    const currPrice = parseFloat(curr[4]);
+                    const vols = calcCandleVolumesV5(curr);
+                    processBotForSymbol(sym, periodOpenTime, openPrice, actualHigh, actualLow, currPrice, vols.buyVol, vols.sellVol, firstRes);
+                } catch (e) {
+                    if (e.name !== 'AbortError') console.error(e);
+                }
+            }));
+            if (!document.hidden) renderPaperTrades();
+        }
+
+        function resetPeriodState(sym, periodOpenTime) {
+            activeSymbolKey = sym;
+            activePeriodStartTime = periodOpenTime;
+            seenDipBelowOpen = false;
+            seenBreakAboveOpen = false;
+            brokeOpenThenReclaimed = false;
+            highestAfterReclaim = null;
+            seenLowBreak = false;
+            lowestRecordedInPeriod = null;
+
+            searchedPhase = 'INIT';
+            searchedDipCount = 0;
+            searchedReclaimCount = 0;
+            searchedBreakoutLocked = false;
+            searchedBreakoutHourLabel = null;
+            searchedBreakoutHourBuyVol = null;
+            searchedBreakoutHourSellVol = null;
+            searchedPeakProfitUsd = 0;
+            searchedPeakProfitPct = 0;
+            searchedPeakPrice = null;
+
+            document.getElementById('hour-buy-vol').innerText = '0.00';
+            document.getElementById('hour-sell-vol').innerText = '0.00';
+            document.getElementById('hour-buy-bar').style.width = '50%';
+            document.getElementById('hour-dominant').innerText = 'بداية فحص العملة';
+            document.getElementById('hour-dominant').className = 'font-bold text-yellow-400';
+            document.getElementById('high-above-open-line').innerText = 'أعلى سعر بعد اختراق الافتتاح: --';
+        }
+
+        function updateDayClocks() {
+            if (document.hidden) return;
+            const now = new Date();
+            const elapsedSecDay = now.getUTCHours() * 3600 + now.getUTCMinutes() * 60 + now.getUTCSeconds();
+            const remSec = Math.max(0, 86400 - elapsedSecDay);
+            const h = Math.floor(remSec / 3600).toString().padStart(2, '0');
+            const m = Math.floor((remSec % 3600) / 60).toString().padStart(2, '0');
+            const s = (remSec % 60).toString().padStart(2, '0');
+
+            document.getElementById('hour-countdown').innerText = `باقي اليوم: ${h}:${m}:${s}`;
+            document.getElementById('elapsed-info').innerText = `مر من اليوم: ${now.getUTCHours()} ساعة و ${now.getUTCMinutes()} دقيقة`;
+        }
+
+        function highlightZone(activeId) {
+            ['zone-light', 'zone-mid', 'zone-deep'].forEach(id => {
+                const el = document.getElementById(id);
+                el.classList.remove('ring-2', 'ring-emerald-400', 'ring-yellow-400', 'ring-rose-400', 'bg-[#1c2128]');
+            });
+            const target = document.getElementById(activeId);
+            if (!target) return;
+            target.classList.add('bg-[#1c2128]', 'ring-2');
+            if (activeId === 'zone-light') target.classList.add('ring-emerald-400');
+            if (activeId === 'zone-mid') target.classList.add('ring-yellow-400');
+            if (activeId === 'zone-deep') target.classList.add('ring-rose-400');
+        }
+
+        function highlightResistance(activeId) {
+            ['res-light', 'res-mid', 'res-deep'].forEach(id => {
+                const el = document.getElementById(id);
+                el.classList.remove('ring-2', 'ring-sky-400', 'ring-indigo-400', 'ring-purple-400', 'bg-[#1c2128]');
+            });
+            if (!activeId) return;
+            const target = document.getElementById(activeId);
+            if (!target) return;
+            target.classList.add('bg-[#1c2128]', 'ring-2');
+            if (activeId === 'res-light') target.classList.add('ring-sky-400');
+            if (activeId === 'res-mid') target.classList.add('ring-indigo-400');
+            if (activeId === 'res-deep') target.classList.add('ring-purple-400');
+        }
+
+        function formatVol(v) {
+            return Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
+        }
+
+        function calcCandleVolumesV5(c) {
+            const totalVol = Number(c[5]);
+            const high = Number(c[2]);
+            const low = Number(c[3]);
+            const close = Number(c[4]);
+            const range = high - low;
+            const ratio = range === 0 ? 0.5 : (close - low) / range;
+            const buyVol = totalVol * ratio;
+            const sellVol = totalVol - buyVol;
+            return { totalVol, buyVol, sellVol };
+        }
+
+        function calcZoneLiquidity(closedCandles, targetLevel, bandRadius) {
+            let buySum = 0;
+            let sellSum = 0;
+            let matchedCount = 0;
+            const radius = Math.max(bandRadius, Math.abs(targetLevel) * 0.002, 0.000001);
+
+            closedCandles.forEach(c => {
+                const l = Number(c[3]);
+                const h = Number(c[2]);
+                const touchesZone = (l <= targetLevel + radius) && (h >= targetLevel - radius);
+                if (touchesZone) {
+                    const vols = calcCandleVolumesV5(c);
+                    buySum += vols.buyVol;
+                    sellSum += vols.sellVol;
+                    matchedCount++;
+                }
+            });
+
+            if (matchedCount === 0) {
+                closedCandles.slice(-6).forEach(c => {
+                    const vols = calcCandleVolumesV5(c);
+                    buySum += vols.buyVol * 0.35;
+                    sellSum += vols.sellVol * 0.35;
+                });
+            }
+
+            const total = buySum + sellSum;
+            const buyPct = total > 0 ? Math.round((buySum / total) * 100) : 50;
+            const sellPct = 100 - buyPct;
+            const domText = buySum > sellSum
+                ? `صعود أغلب (${buyPct}%)`
+                : `هبوط أغلب (${sellPct}%)`;
+            const domClass = buySum > sellSum
+                ? 'font-bold text-emerald-400'
+                : 'font-bold text-rose-400';
+
+            return {
+                buyText: `صعود: ${formatVol(buySum)}`,
+                sellText: `هبوط: ${formatVol(sellSum)}`,
+                domText,
+                domClass
+            };
+        }
+
+        function evaluateSlimPushRisk(closedCandles, currVols, openPrice, currPrice, actualHigh, lightHigh, midHigh, fmt) {
+            const avgClosedVol = closedCandles.reduce((sum, c) => sum + (Number(c[5]) || 0), 0) / Math.max(1, closedCandles.length);
+            const currentTotalVol = currVols.buyVol + currVols.sellVol;
+            const volRatio = avgClosedVol > 0 ? currentTotalVol / avgClosedVol : 1;
+            const buyersLead = currVols.buyVol > currVols.sellVol;
+
+            const currentTop = Math.max(currPrice, actualHigh);
+            const roomToFirstRes = Math.max(0, lightHigh - currentTop);
+
+            let slimPoints = 0;
+            const notes = [];
+
+            if (!buyersLead) {
+                slimPoints += 2;
+                notes.push('التدفق الهابط أعلى من الصاعد');
+            } else {
+                notes.push('التدفق الصاعد متفوق حالياً');
+            }
+
+            if (volRatio < 0.55) {
+                slimPoints += 2;
+                notes.push(`حجم اليوم منخفض (${Math.round(volRatio * 100)}% من المتوسط)`);
+            } else if (volRatio < 0.85) {
+                slimPoints += 1;
+                notes.push(`حجم متوسط/هادئ (${Math.round(volRatio * 100)}% من المتوسط)`);
+            } else {
+                notes.push(`حجم نشط (${Math.round(volRatio * 100)}% من المتوسط)`);
+            }
+
+            if (roomToFirstRes > 0 && roomToFirstRes <= openPrice * 0.004) {
+                slimPoints += 1;
+                notes.push(`مقاومة أولى قريبة (${fmt(lightHigh)})`);
+            }
+
+            const pushBox = document.getElementById('push-expectation-box');
+            const pushTitle = document.getElementById('push-expectation-title');
+            const pushReason = document.getElementById('push-expectation-reason');
+
+            if (slimPoints >= 3) {
+                pushBox.className = "mt-2.5 pt-2.5 border-t border-amber-500/30 rounded-lg p-2.5 text-[11px] text-center bg-amber-500/10 leading-relaxed";
+                pushTitle.className = "font-bold text-amber-300";
+                pushTitle.innerText = `⚠️ احتمال ارتفاع محدود — نطاق مرجح قريب: ${fmt(lightHigh)}`;
+                pushReason.innerText = `${notes.join(' • ')}. راقب استمرار الزخم قبل الاعتماد على موجة يومية طويلة.`;
+            } else if (slimPoints >= 1) {
+                pushBox.className = "mt-2.5 pt-2.5 border-t border-sky-500/30 rounded-lg p-2.5 text-[11px] text-center bg-sky-500/10 leading-relaxed";
+                pushTitle.className = "font-bold text-sky-300";
+                pushTitle.innerText = `🟡 صعود متدرج — الهدف الأول ${fmt(lightHigh)} ثم ${fmt(midHigh)}`;
+                pushReason.innerText = `${notes.join(' • ')}. راقب ثبات السعر أعلى الافتتاح.`;
+            } else {
+                pushBox.className = "mt-2.5 pt-2.5 border-t border-emerald-500/30 rounded-lg p-2.5 text-[11px] text-center bg-emerald-500/10 leading-relaxed";
+                pushTitle.className = "font-bold text-emerald-300";
+                pushTitle.innerText = `🚀 زخم صعود داعم لموجة يومية أوسع — الأهداف: ${fmt(lightHigh)} ← ${fmt(midHigh)}`;
+                pushReason.innerText = `${notes.join(' • ')}. التدفق والحجم يدعمان حركة صاعدة أوسع.`;
+            }
+        }
+
+        async function calcHourReversal(forceReset = false) {
+            if (document.hidden || isFetching) return;
+            isFetching = true;
+
+            const rawSym = document.getElementById('symbol').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'YB';
+            const sym = rawSym.endsWith('USDT') ? rawSym : rawSym + 'USDT';
+            try {
+                const res = await fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=1d&limit=26`, {}, FETCH_TIMEOUT_MS);
+                const data = await res.json();
+                if (!Array.isArray(data) || data.length < 5) {
+                    document.getElementById('search-reclaim-status').innerText = `⚠️ تعذر العثور على الزوج ${sym} على بينانس`;
+                    throw new Error();
+                }
+                if (document.hidden) return;
+
+                const curr = data[data.length - 1];
+                const prev = data[data.length - 2];
+                const closed = data.slice(0, -1);
+
+                const periodOpenTime = Number(curr[0]);
+                if (forceReset || activeSymbolKey !== sym || activePeriodStartTime !== periodOpenTime) {
+                    resetPeriodState(sym, periodOpenTime);
+                }
+
+                const openPrice = parseFloat(curr[1]);
+                const actualHigh = parseFloat(curr[2]);
+                const actualLow = parseFloat(curr[3]);
+                const currPrice = parseFloat(curr[4]);
+                const prevLow = parseFloat(prev[3]);
+                const prevHigh = parseFloat(prev[2]);
+
+                await resolveBreakoutFromHourlyCandles(sym, periodOpenTime, openPrice);
+                if (document.hidden) return;
+
+                const currVols = calcCandleVolumesV5(curr);
+                updateSearchCoinCard(sym, openPrice, actualHigh, actualLow, currPrice, currVols.buyVol, currVols.sellVol);
+
+                const bullDrops = [];
+                const allDrops = [];
+                const bearDrops = [];
+
+                const bearPushes = [];
+                const allPushes = [];
+                const bullPushes = [];
+
+                closed.forEach(c => {
+                    const o = parseFloat(c[1]);
+                    const h = parseFloat(c[2]);
+                    const l = parseFloat(c[3]);
+                    const close = parseFloat(c[4]);
+
+                    const drop = Math.max(0, o - l);
+                    allDrops.push(drop);
+                    if (close >= o) {
+                        bullDrops.push(drop);
+                    } else {
+                        bearDrops.push(drop);
+                    }
+
+                    const push = Math.max(0, h - o);
+                    allPushes.push(push);
+                    if (close < o) {
+                        bearPushes.push(push);
+                    } else {
+                        bullPushes.push(push);
+                    }
+                });
+
+                const avgBull = bullDrops.length ? bullDrops.reduce((a, b) => a + b, 0) / bullDrops.length : allDrops.reduce((a, b) => a + b, 0) * 0.4;
+                const avgAll = allDrops.reduce((a, b) => a + b, 0) / allDrops.length;
+                const maxBearDrop = bearDrops.length ? Math.max(...bearDrops) : avgAll * 1.5;
+                const avgBear = bearDrops.length ? bearDrops.reduce((a, b) => a + b, 0) / bearDrops.length : avgAll * 1.4;
+                const deepDrop = Math.max(avgBear, maxBearDrop * 0.75);
+
+                const lightLow = openPrice - avgBull;
+                const midLow = openPrice - avgAll;
+                const deepLow = Math.min(openPrice - deepDrop, prevLow - (avgBull * 0.35));
+
+                const avgBearPush = bearPushes.length ? bearPushes.reduce((a, b) => a + b, 0) / bearPushes.length : allPushes.reduce((a, b) => a + b, 0) * 0.4;
+                const avgAllPush = allPushes.reduce((a, b) => a + b, 0) / allPushes.length;
+                const maxBullPush = bullPushes.length ? Math.max(...bullPushes) : avgAllPush * 1.5;
+                const avgBullPush = bullPushes.length ? bullPushes.reduce((a, b) => a + b, 0) / bullPushes.length : avgAllPush * 1.4;
+                const deepPush = Math.max(avgBullPush, maxBullPush * 0.75);
+
+                const lightHigh = openPrice + avgBearPush;
+                const midHigh = openPrice + avgAllPush;
+                const deepHigh = Math.max(openPrice + deepPush, prevHigh + (avgBearPush * 0.35));
+
+                await pollTrackedBots(sym, data, lightHigh);
+                if (document.hidden) return;
+
+                const totalVol = currVols.buyVol + currVols.sellVol;
+                const buyPct = totalVol > 0 ? Math.round((currVols.buyVol / totalVol) * 100) : 50;
+                const sellPct = 100 - buyPct;
+
+                document.getElementById('hour-buy-vol').innerText = `${formatVol(currVols.buyVol)} (${buyPct}%)`;
+                document.getElementById('hour-sell-vol').innerText = `${formatVol(currVols.sellVol)} (${sellPct}%)`;
+                document.getElementById('hour-buy-bar').style.width = `${buyPct}%`;
+
+                const domEl = document.getElementById('hour-dominant');
+                if (currVols.buyVol > currVols.sellVol) {
+                    domEl.innerText = 'المسيطر: صعود';
+                    domEl.className = 'font-bold text-emerald-400';
+                } else {
+                    domEl.innerText = 'المسيطر: هبوط';
+                    domEl.className = 'font-bold text-rose-400';
+                }
+
+                if (lowestRecordedInPeriod === null || actualLow < lowestRecordedInPeriod) {
+                    if (lowestRecordedInPeriod !== null && actualLow < lowestRecordedInPeriod) {
+                        seenLowBreak = true;
+                    }
+                    lowestRecordedInPeriod = actualLow;
+                }
+                if (actualLow < openPrice || currPrice < openPrice) {
+                    seenDipBelowOpen = true;
+                }
+                if (currPrice > openPrice || actualHigh > openPrice) {
+                    seenBreakAboveOpen = true;
+                }
+                if (seenDipBelowOpen && (currPrice > openPrice || actualHigh > openPrice)) {
+                    brokeOpenThenReclaimed = true;
+                    const candidateHigh = Math.max(currPrice, actualHigh);
+                    highestAfterReclaim = highestAfterReclaim === null
+                        ? candidateHigh
+                        : Math.max(highestAfterReclaim, candidateHigh);
+                }
+
+                const fmt = formatCoinPrice;
+
+                document.getElementById('open-price').innerText = fmt(openPrice);
+                document.getElementById('curr-price').innerText = fmt(currPrice);
+                document.getElementById('actual-low').innerText = fmt(actualLow);
+
+                document.getElementById('low-light').innerText = fmt(lightLow);
+                document.getElementById('diff-light').innerText = `-${(openPrice - lightLow).toFixed(4)}$`;
+
+                document.getElementById('low-mid').innerText = fmt(midLow);
+                document.getElementById('diff-mid').innerText = `-${(openPrice - midLow).toFixed(4)}$`;
+
+                document.getElementById('low-deep').innerText = fmt(deepLow);
+                document.getElementById('diff-deep').innerText = `-${(openPrice - deepLow).toFixed(4)}$`;
+
+                const liqLight = calcZoneLiquidity(closed, lightLow, avgBull * 0.35);
+                document.getElementById('liq-light-buy').innerText = liqLight.buyText;
+                document.getElementById('liq-light-sell').innerText = liqLight.sellText;
+                document.getElementById('liq-light-dom').innerText = liqLight.domText;
+                document.getElementById('liq-light-dom').className = liqLight.domClass;
+
+                const liqMid = calcZoneLiquidity(closed, midLow, avgAll * 0.35);
+                document.getElementById('liq-mid-buy').innerText = liqMid.buyText;
+                document.getElementById('liq-mid-sell').innerText = liqMid.sellText;
+                document.getElementById('liq-mid-dom').innerText = liqMid.domText;
+                document.getElementById('liq-mid-dom').className = liqMid.domClass;
+
+                const liqDeep = calcZoneLiquidity(closed, deepLow, avgBull * 0.45);
+                document.getElementById('liq-deep-buy').innerText = liqDeep.buyText;
+                document.getElementById('liq-deep-sell').innerText = liqDeep.sellText;
+                document.getElementById('liq-deep-dom').innerText = liqDeep.domText;
+                document.getElementById('liq-deep-dom').className = liqDeep.domClass;
+
+                document.getElementById('high-light').innerText = fmt(lightHigh);
+                document.getElementById('rdiff-light').innerText = `+${(lightHigh - openPrice).toFixed(4)}$`;
+
+                document.getElementById('high-mid').innerText = fmt(midHigh);
+                document.getElementById('rdiff-mid').innerText = `+${(midHigh - openPrice).toFixed(4)}$`;
+
+                document.getElementById('high-deep').innerText = fmt(deepHigh);
+                document.getElementById('rdiff-deep').innerText = `+${(deepHigh - openPrice).toFixed(4)}$`;
+
+                const rliqLight = calcZoneLiquidity(closed, lightHigh, avgBearPush * 0.35);
+                document.getElementById('rliq-light-buy').innerText = rliqLight.buyText;
+                document.getElementById('rliq-light-sell').innerText = rliqLight.sellText;
+                document.getElementById('rliq-light-dom').innerText = rliqLight.domText;
+                document.getElementById('rliq-light-dom').className = rliqLight.domClass;
+
+                const rliqMid = calcZoneLiquidity(closed, midHigh, avgAllPush * 0.35);
+                document.getElementById('rliq-mid-buy').innerText = rliqMid.buyText;
+                document.getElementById('rliq-mid-sell').innerText = rliqMid.sellText;
+                document.getElementById('rliq-mid-dom').innerText = rliqMid.domText;
+                document.getElementById('rliq-mid-dom').className = rliqMid.domClass;
+
+                const rliqDeep = calcZoneLiquidity(closed, deepHigh, avgBearPush * 0.45);
+                document.getElementById('rliq-deep-buy').innerText = rliqDeep.buyText;
+                document.getElementById('rliq-deep-sell').innerText = rliqDeep.sellText;
+                document.getElementById('rliq-deep-dom').innerText = rliqDeep.domText;
+                document.getElementById('rliq-deep-dom').className = rliqDeep.domClass;
+
+                evaluateSlimPushRisk(closed, currVols, openPrice, currPrice, actualHigh, lightHigh, midHigh, fmt);
+
+                const peakCheck = Math.max(currPrice, actualHigh);
+                const resStatusBox = document.getElementById('res-status-box');
+                if (peakCheck >= deepHigh) {
+                    highlightResistance('res-deep');
+                    resStatusBox.innerHTML = `<span class="text-purple-400">🧱 وصل/تجاوز منطقة المقاومة العليا (3) عند ${fmt(deepHigh)}</span>`;
+                } else if (peakCheck >= midHigh) {
+                    highlightResistance('res-mid');
+                    resStatusBox.innerHTML = `<span class="text-indigo-400">🧱 وصل/تجاوز منطقة المقاومة المتوسطة (2) عند ${fmt(midHigh)}</span> — التالية: ${fmt(deepHigh)}`;
+                } else if (peakCheck >= lightHigh) {
+                    highlightResistance('res-light');
+                    resStatusBox.innerHTML = `<span class="text-sky-400">🧱 وصل/تجاوز منطقة المقاومة الأولى (1) عند ${fmt(lightHigh)}</span> — التالية: ${fmt(midHigh)}`;
+                } else {
+                    highlightResistance(null);
+                    resStatusBox.innerHTML = `<span class="text-gray-300">⏳ لم يصل السعر إلى منطقة مقاومة بعد</span> — أقرب مقاومة: ${fmt(lightHigh)}`;
+                }
+
+                const eventLine = document.getElementById('event-signal-line');
+                const highAboveLine = document.getElementById('high-above-open-line');
+                const volSummary = `صعود: ${formatVol(currVols.buyVol)} | هبوط: ${formatVol(currVols.sellVol)}`;
+
+                if (brokeOpenThenReclaimed && highestAfterReclaim !== null) {
+                    const gainAboveOpen = Math.max(0, highestAfterReclaim - openPrice);
+                    const gainUsd1000 = openPrice > 0 ? (gainAboveOpen / openPrice) * SEARCH_NOTIONAL_USD : 0;
+                    eventLine.innerHTML = `<span class="text-emerald-400">⚡ كسر افتتاح اليوم (${fmt(openPrice)}) ثم اخترقه صعوداً</span> — ${volSummary}`;
+                    highAboveLine.innerHTML = `أعلى سعر بعد اختراق الافتتاح: <span class="text-white font-bold">${fmt(highestAfterReclaim)}</span> <span class="text-emerald-400">(+${gainUsd1000.toFixed(2)}$ على $1,000)</span>`;
+                } else if (currPrice < openPrice) {
+                    eventLine.innerHTML = `<span class="text-rose-400">🔻 السعر تحت افتتاح اليوم (${fmt(openPrice)})</span> — ${volSummary}`;
+                    highAboveLine.innerText = 'أعلى سعر بعد اختراق الافتتاح: لم يخترق الافتتاح بعد';
+                } else if (seenBreakAboveOpen && currPrice >= openPrice) {
+                    const topNow = Math.max(currPrice, actualHigh);
+                    const diffUsd1000 = openPrice > 0 ? (Math.max(0, topNow - openPrice) / openPrice) * SEARCH_NOTIONAL_USD : 0;
+                    eventLine.innerHTML = `<span class="text-yellow-400">✅ السعر فوق افتتاح اليوم (${fmt(openPrice)})</span> — ${volSummary}`;
+                    highAboveLine.innerHTML = `أعلى سعر فوق الافتتاح: ${fmt(topNow)} <span class="text-emerald-400">(+${diffUsd1000.toFixed(2)}$ على $1,000)</span>`;
+                } else {
+                    eventLine.innerHTML = `افتتاح اليوم: ${fmt(openPrice)} — ${volSummary}`;
+                    highAboveLine.innerText = 'أعلى سعر بعد اختراق الافتتاح: --';
+                }
+
+                const pathBox = document.getElementById('smart-path-box');
+                const pathReason = document.getElementById('smart-path-reason');
+
+                if (actualLow < deepLow || currPrice < deepLow) {
+                    highlightZone('zone-deep');
+                    pathBox.className = "mt-3 pt-3 border-t border-[#2b313a] rounded-lg p-2.5 text-xs font-bold text-center bg-rose-500/20 text-rose-300 border border-rose-500/40";
+                    pathBox.innerText = "🚨 تم تجاوز القاع العميق التقديري — موجة هبوط أقوى من المعتاد";
+                    pathReason.innerText = `السعر كسر المستوى الثالث؛ القاع المسجل حالياً هو ${fmt(actualLow)}. راقب ظهور ارتداد حقيقي قبل الدخول.`;
+                } else if (actualLow <= midLow || currPrice < midLow) {
+                    highlightZone('zone-deep');
+                    pathBox.className = "mt-3 pt-3 border-t border-[#2b313a] rounded-lg p-2.5 text-xs font-bold text-center bg-rose-500/10 text-rose-400 border border-rose-500/30";
+                    pathBox.innerText = "🔻 المسار المرجح الآن: التوجه نحو القاع العميق";
+                    pathReason.innerText = "تم كسر القاع المتوسط؛ راقب منطقة القاع العميق واحتمال الارتداد منها.";
+                } else if (actualLow < lightLow || currPrice < openPrice) {
+                    highlightZone('zone-mid');
+                    pathBox.className = "mt-3 pt-3 border-t border-[#2b313a] rounded-lg p-2.5 text-xs font-bold text-center bg-yellow-500/10 text-yellow-400 border border-yellow-500/30";
+                    pathBox.innerText = "🟡 المسار المرجح الآن: اختبار القاع المتوسط";
+                    pathReason.innerText = "السعر تحت الافتتاح أو تجاوز القاع المبكر؛ راقب هل يرتد من المتوسط أم يكسره.";
+                } else {
+                    highlightZone('zone-light');
+                    pathBox.className = "mt-3 pt-3 border-t border-[#2b313a] rounded-lg p-2.5 text-xs font-bold text-center bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
+                    pathBox.innerText = "🟢 المسار المرجح الآن: قاع مبكر / خفيف";
+                    pathReason.innerText = "السعر متماسك؛ إذا كسر القاع المبكر للأسفل فانتقل لمتابعة القاع المتوسط.";
+                }
+            } catch (e) {
+                if (e.name !== 'AbortError') console.error(e);
+            } finally {
+                isFetching = false;
+            }
+        }
+
+        function stopAutoLoop() {
+            if (resumeTimer) {
+                clearTimeout(resumeTimer);
+                resumeTimer = null;
+            }
+            if (loopTimer) {
+                clearInterval(loopTimer);
+                loopTimer = null;
+            }
+            if (clockTimer) {
+                clearInterval(clockTimer);
+                clockTimer = null;
+            }
+            isFetching = false;
+        }
+
+        function startAutoLoop(immediate = true) {
+            stopAutoLoop();
+            if (document.hidden) return;
+            updateDayClocks();
+            clockTimer = setInterval(updateDayClocks, 1000);
+            if (immediate) calcHourReversal(false);
+            loopTimer = setInterval(() => {
+                if (!document.hidden) calcHourReversal(false);
+            }, AUTO_INTERVAL_MS);
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                stopAutoLoop();
+            } else {
+                resumeTimer = setTimeout(() => startAutoLoop(true), 400);
+            }
+        });
+
+        window.addEventListener('pagehide', () => {
+            stopAutoLoop();
+        });
+
+        window.addEventListener('pageshow', () => {
+            resumeTimer = setTimeout(() => startAutoLoop(true), 400);
+        });
+
+        window.onload = () => {
+            syncExitControlsUI();
+            renderPaperTrades();
+            calcHourReversal(true);
+            startAutoLoop(false);
+        };
+    </script>
+</body>
+</html>
