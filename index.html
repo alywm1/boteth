@@ -41,16 +41,21 @@
                 جاري فحص حالة الكسر والاختراق لليوم...
             </div>
 
-            <div class="grid grid-cols-2 gap-2 text-center">
-                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5">
+            <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2">
                     <div class="text-[10px] text-gray-400">الربح/الفرق الآن ($1,000)</div>
                     <div id="search-now-usd" class="text-sm font-mono font-black text-white mt-0.5">$0.00</div>
                     <div id="search-now-pct" class="text-[10px] font-mono text-gray-400 mt-0.5">0.00%</div>
                 </div>
-                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5">
+                <div class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2">
                     <div class="text-[10px] text-gray-400">أعلى ربح وصل له اليوم ($1,000)</div>
                     <div id="search-peak-usd" class="text-sm font-mono font-black text-emerald-400 mt-0.5">$0.00</div>
                     <div id="search-peak-pct" class="text-[10px] font-mono text-gray-400 mt-0.5">0.00%</div>
+                </div>
+                <div class="bg-[#181a20] border border-sky-500/30 rounded-lg p-2">
+                    <div class="text-[10px] text-sky-300">تيكات فوق الافتتاح</div>
+                    <div id="search-ticks-now" class="text-sm font-mono font-black text-sky-400 mt-0.5">0</div>
+                    <div id="search-ticks-max" class="text-[10px] font-mono text-gray-400 mt-0.5">أقصى: 0</div>
                 </div>
             </div>
             <div id="search-coin-note" class="text-[10px] text-gray-500 text-center mt-2">
@@ -314,7 +319,7 @@
             TRXUSDT: { label: 'TRX', timeframe: '1d', notionalUsd: 1000, tpUsd: 70, minTrailPeakUsd: 15, maxPriceUsd: MAX_SYMBOL_PRICE_USD, maxTradesPerPeriod: MAX_TRADES_PER_PERIOD }
         };
         const ACTIVE_SYMBOLS = Object.keys(PAPER_TARGETS);
-        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v13';
+        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v14';
         const DEFAULT_SETTINGS = { trailGuard: true, rebreakGuard: true, closeAtHourEnd: true, closeAtFirstRes: true };
 
         let isFetching = false;
@@ -329,6 +334,11 @@
         let highestAfterReclaim = null;
         let seenLowBreak = false;
         let lowestRecordedInPeriod = null;
+
+        // تتبع عدد التيكات المؤكدة للعملة المبحوث عنها
+        let searchedArmedForReclaim = false;
+        let searchedReclaimTicks = 0;
+        let searchedMaxReclaimTicks = 0;
 
         const botWatchers = {};
         const latestBotPrices = {};
@@ -484,22 +494,42 @@
             return '$' + num.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
         }
 
-        function updateSearchCoinCard(sym, openPrice, actualHigh, actualLow, currPrice) {
+        function updateSearchCoinCard(sym, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol) {
             const badgeEl = document.getElementById('search-coin-badge');
             const statusEl = document.getElementById('search-reclaim-status');
             const nowUsdEl = document.getElementById('search-now-usd');
             const nowPctEl = document.getElementById('search-now-pct');
             const peakUsdEl = document.getElementById('search-peak-usd');
             const peakPctEl = document.getElementById('search-peak-pct');
+            const ticksNowEl = document.getElementById('search-ticks-now');
+            const ticksMaxEl = document.getElementById('search-ticks-max');
             const noteEl = document.getElementById('search-coin-note');
 
             badgeEl.innerText = sym;
+
+            const belowOpenNow = currPrice < openPrice;
+            const buyHigherThanSell = buyVol > sellVol;
+
+            if (belowOpenNow) {
+                searchedReclaimTicks = 0;
+                searchedArmedForReclaim = true;
+            } else if (!searchedArmedForReclaim && actualLow < openPrice) {
+                searchedArmedForReclaim = true;
+            }
+
+            if (searchedArmedForReclaim && currPrice >= openPrice && buyHigherThanSell) {
+                searchedReclaimTicks += 1;
+                if (searchedReclaimTicks > searchedMaxReclaimTicks) {
+                    searchedMaxReclaimTicks = searchedReclaimTicks;
+                }
+            } else if (!belowOpenNow && searchedArmedForReclaim && !buyHigherThanSell) {
+                searchedReclaimTicks = 0;
+            }
 
             const dipped = actualLow < openPrice || currPrice < openPrice;
             const reclaimed = dipped && currPrice >= openPrice;
             const peakPrice = Math.max(currPrice, actualHigh);
 
-            // حساب الربح/الخسارة بصفقة $1,000 من سعر افتتاح اليوم (نقطة الاختراق)
             const nowPct = openPrice > 0 ? ((currPrice - openPrice) / openPrice) * 100 : 0;
             const nowUsd = (nowPct / 100) * SEARCH_NOTIONAL_USD;
 
@@ -520,22 +550,26 @@
                 peakPctEl.innerText = 'لم يخترق بعد الكسر بعد';
             }
 
+            ticksNowEl.innerText = String(searchedReclaimTicks);
+            ticksNowEl.className = `text-sm font-mono font-black mt-0.5 ${searchedReclaimTicks >= CONFIRM_TICKS_REQUIRED ? 'text-emerald-400' : 'text-sky-400'}`;
+            ticksMaxEl.innerText = `أقصى: ${searchedMaxReclaimTicks}`;
+
             if (reclaimed) {
                 statusEl.className = 'text-[11px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-2 text-center mb-2.5';
-                statusEl.innerText = `✅ كسر افتتاح اليوم (${formatCoinPrice(openPrice)}) ثم اخترقه صعوداً — متداول الآن فوق الافتتاح`;
+                statusEl.innerText = `✅ كسر افتتاح اليوم (${formatCoinPrice(openPrice)}) ثم اخترقه صعوداً — التيكات الحالية: ${searchedReclaimTicks} (أقصى: ${searchedMaxReclaimTicks})`;
             } else if (dipped && peakPrice > openPrice && currPrice < openPrice) {
                 statusEl.className = 'text-[11px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2 text-center mb-2.5';
-                statusEl.innerText = `⚠️ كسر واخترق الافتتاح سابقاً ووصل لقمة ${formatCoinPrice(peakPrice)} ثم عاد تحت الافتتاح`;
+                statusEl.innerText = `⚠️ كسر واخترق الافتتاح سابقاً (قمة ${formatCoinPrice(peakPrice)} • أقصى تيكات: ${searchedMaxReclaimTicks}) ثم عاد تحت الافتتاح`;
             } else if (currPrice < openPrice) {
                 statusEl.className = 'text-[11px] font-bold text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg p-2 text-center mb-2.5';
-                statusEl.innerText = `🔻 تحت افتتاح اليوم (${formatCoinPrice(openPrice)}) — بانتظار اختراق الافتتاح صعوداً`;
+                statusEl.innerText = `🔻 تحت افتتاح اليوم (${formatCoinPrice(openPrice)}) — أقصى تيكات مسجلة اليوم: ${searchedMaxReclaimTicks}`;
             } else {
                 statusEl.className = 'text-[11px] font-bold text-sky-300 bg-sky-500/10 border border-sky-500/30 rounded-lg p-2 text-center mb-2.5';
-                statusEl.innerText = `ℹ️ فوق افتتاح اليوم (${formatCoinPrice(openPrice)}) دون كسر الافتتاح للأسفل قبله`;
+                statusEl.innerText = `ℹ️ فوق افتتاح اليوم (${formatCoinPrice(openPrice)}) — أقصى تيكات مسجلة اليوم: ${searchedMaxReclaimTicks}`;
             }
 
-            const priceTag = currPrice <= 1.0 ? 'سعرها ≤ $1 (مؤهلة لفئة العملات الصغيرة)' : 'سعرها أعلى من $1';
-            noteEl.innerText = `${priceTag} • الحساب مبني على صفقة $1,000 من سعر الافتتاح.`;
+            const priceTag = currPrice <= 1.0 ? 'سعرها ≤ $1' : 'سعرها أعلى من $1';
+            noteEl.innerText = `${priceTag} • راقب أقصى تيكات وصعود العملة في نهاية اليوم لاختيار العدد الأنسب.`;
         }
 
         function processBotForSymbol(sym, periodOpenTime, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol, firstResistance = null) {
@@ -833,6 +867,10 @@
             seenLowBreak = false;
             lowestRecordedInPeriod = null;
 
+            searchedArmedForReclaim = false;
+            searchedReclaimTicks = 0;
+            searchedMaxReclaimTicks = 0;
+
             document.getElementById('hour-buy-vol').innerText = '0.00';
             document.getElementById('hour-sell-vol').innerText = '0.00';
             document.getElementById('hour-buy-bar').style.width = '50%';
@@ -1028,7 +1066,8 @@
                 const prevLow = parseFloat(prev[3]);
                 const prevHigh = parseFloat(prev[2]);
 
-                updateSearchCoinCard(sym, openPrice, actualHigh, actualLow, currPrice);
+                const currVols = calcCandleVolumesV5(curr);
+                updateSearchCoinCard(sym, openPrice, actualHigh, actualLow, currPrice, currVols.buyVol, currVols.sellVol);
 
                 const bullDrops = [];
                 const allDrops = [];
@@ -1084,7 +1123,6 @@
                 await pollTrackedBots(sym, data, lightHigh);
                 if (document.hidden) return;
 
-                const currVols = calcCandleVolumesV5(curr);
                 const totalVol = currVols.buyVol + currVols.sellVol;
                 const buyPct = totalVol > 0 ? Math.round((currVols.buyVol / totalVol) * 100) : 50;
                 const sellPct = 100 - buyPct;
