@@ -20,6 +20,7 @@ const MAX_UNIVERSE_COINS = 200;
 const MAX_DAILY_TRADES = 10;
 const MAX_TRADES_PER_SYMBOL_DAILY = 1;
 const FAR_SELL_LIQUIDITY_MIN_PCT = 3.5;
+const MAX_BREAKOUT_ELAPSED_HOURS = 6; // مسموح بالدخول فقط خلال أول 6 ساعات من شمعة اليوم (UTC)
 const NOTIONAL_USD = 1000;
 const TP_PROFIT_PCT = 0.50; // 50% من قيمة الصفقة ($500 على صفقة $1,000)
 const TP_TARGET_USD = NOTIONAL_USD * TP_PROFIT_PCT;
@@ -517,6 +518,8 @@ function processSymbolTickData(sym, tick) {
     const isInGrace = nowMs < graceUntil;
     const settings = sanitizeSettings(state.settings || {});
     const buyHigherThanSell = vols.buyVol > vols.sellVol;
+    const elapsedHours = (nowMs - periodOpenTime) / 3600000;
+    const withinEarlyBreakoutWindow = elapsedHours >= 0 && elapsedHours < MAX_BREAKOUT_ELAPSED_HOURS;
 
     w.buyDominant = buyHigherThanSell;
     w.isFastCoin = isFastCoin;
@@ -593,6 +596,8 @@ function processSymbolTickData(sym, tick) {
         timeframe: cfg.timeframe,
         maxPriceUsd: cfg.maxPriceUsd,
         isSmallCapEligible,
+        elapsedHours: Number(elapsedHours.toFixed(2)),
+        withinEarlyBreakoutWindow,
         openPrice,
         firstResistance,
         currPrice,
@@ -619,6 +624,7 @@ function processSymbolTickData(sym, tick) {
         && underDailyTradeCap
         && underSymbolDailyCap
         && isSmallCapEligible
+        && withinEarlyBreakoutWindow
         && cooldownPassed
         && canOpenFromReclaim
         && currPrice > 0
@@ -662,13 +668,14 @@ function processSymbolTickData(sym, tick) {
             realizedPnl: null
         });
         changed = true;
-        console.log(`[OPEN:1D:TP50PCT] ${sym} (#${todayTradesCount + 1}/${MAX_DAILY_TRADES}) entry=${entryPrice} tp=50% ($${cfg.tpUsd})`);
+        console.log(`[OPEN:1D:TP50PCT:EARLY6H] ${sym} (#${todayTradesCount + 1}/${MAX_DAILY_TRADES}) entry=${entryPrice} tp=50% ($${cfg.tpUsd})`);
     } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
         const reasons = [];
         if (isInGrace) reasons.push('wake_grace');
         if (!underDailyTradeCap) reasons.push('daily_10_cap_reached');
         if (!underSymbolDailyCap) reasons.push('symbol_daily_once_used');
         if (!isSmallCapEligible) reasons.push('price_above_1usd');
+        if (!withinEarlyBreakoutWindow) reasons.push('late_breakout_over_6h');
         if (!buyHigherThanSell) reasons.push('sell_higher_than_buy');
         if (!farSellLiquidity) reasons.push('near_sell_liquidity');
         if (!isFastCoin) reasons.push('not_fast_coin');
@@ -766,7 +773,7 @@ function connectBinanceWebSocket() {
         socket.addEventListener('open', () => {
             wsReconnectTimer = null;
             lastWsMessageAt = Date.now();
-            console.log(`[WS] Connected (${SYMBOLS.length} coins, TP=50%, no auto close on open break) to ${baseWs}`);
+            console.log(`[WS] Connected (${SYMBOLS.length} coins, TP=50%, early6h, manual close on open break) to ${baseWs}`);
         });
 
         socket.addEventListener('message', (event) => {
@@ -914,7 +921,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
-    console.log(`Daily Small-Cap Radar Server (up to ${MAX_UNIVERSE_COINS} coins, TP=50%, manual close on open break) running on http://localhost:${PORT}`);
+    console.log(`Daily Small-Cap Radar Server (up to ${MAX_UNIVERSE_COINS} coins, TP=50%, early6h, manual close on open break) running on http://localhost:${PORT}`);
     refresh200CoinUniverse(true).finally(() => pollAllSymbols(true));
     connectBinanceWebSocket();
     setInterval(() => pollAllSymbols(false), FALLBACK_POLL_MS);
