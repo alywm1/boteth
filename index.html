@@ -33,7 +33,7 @@
         <!-- Instant $1,000 Reclaim Gain & Breakout Snapshot Card -->
         <div class="bg-[#0b0e11] border border-yellow-500/40 rounded-xl p-3.5 mb-4">
             <div class="flex items-center justify-between gap-2 mb-2">
-                <div class="text-xs font-black text-yellow-400">🔍 بطاقة الاختراق (كل اختراقات اليوم + حجم كل ساعة ثابت)</div>
+                <div class="text-xs font-black text-yellow-400">🔍 بطاقة الاختراق (كل اختراقات اليوم + شراء/بيع منفذ حقيقي)</div>
                 <span id="search-coin-badge" class="text-[10px] font-mono bg-[#181a20] border border-[#2b313a] text-white px-2 py-0.5 rounded">PEPEUSDT</span>
             </div>
 
@@ -66,7 +66,7 @@
                     <span id="breakout-time-val" class="font-mono font-bold text-yellow-400">لم يخترق بعد</span>
                 </div>
                 <div class="pt-1 border-t border-[#2b313a]/70">
-                    <div class="text-gray-400 mb-1">شراء / بيع في ساعات الاختراق (ثابت لكل اختراق):</div>
+                    <div class="text-gray-400 mb-1">شراء / بيع منفذ في ساعات الاختراق (ثابت لكل اختراق):</div>
                     <div id="breakout-vol-val" class="font-mono font-bold text-gray-300">--</div>
                 </div>
                 <div class="flex items-center justify-between gap-2 pt-1 border-t border-[#2b313a]/70">
@@ -91,7 +91,7 @@
             <!-- Sell Liquidity Distance & Locked Broken Sell Zones (Always Visible) -->
             <div id="sell-liquidity-box" class="bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5 mt-2 text-[11px]">
                 <div class="flex items-center justify-between gap-2">
-                    <span class="text-gray-400">سيولة البيع الأكبر (قريبة / بعيدة):</span>
+                    <span class="text-gray-400">سيولة البيع المنفذ الأكبر (قريبة / بعيدة):</span>
                     <span id="sell-liq-badge" class="font-bold text-sky-400">--</span>
                 </div>
                 <div id="sell-liq-rule" class="text-[10px] text-gray-400 mt-1 leading-relaxed">--</div>
@@ -104,23 +104,23 @@
             </div>
 
             <div id="search-coin-note" class="text-[10px] text-gray-500 text-center mt-2">
-                يُثبّت لكل اختراق ساعته وأحجام الشراء والبيع في تلك الساعة دون أن تتغير أو تتداخل مع اختراقات أخرى.
+                يُحسب الشراء والبيع من الصفقات المنفذة الفعلية فقط (Taker Buy مقابل Taker Sell) دون أوامر معلقة.
             </div>
         </div>
 
         <!-- Current Day Volume & Dominance -->
         <div class="bg-[#0b0e11] border border-[#2b313a] rounded-xl p-3.5 mb-4">
             <div class="flex items-center justify-between text-[11px] mb-2">
-                <span class="text-gray-400 font-bold">حجم اليوم الحالي (يتصفر عند 00:00 UTC)</span>
+                <span class="text-gray-400 font-bold">حجم التنفيذ الفعلي لليوم (يتصفر عند 00:00 UTC)</span>
                 <span id="hour-dominant" class="font-bold text-gray-300">--</span>
             </div>
             <div class="grid grid-cols-2 gap-2 text-center mb-2">
                 <div class="bg-[#181a20] border border-emerald-500/20 rounded-lg py-1.5 px-2">
-                    <div class="text-[10px] text-emerald-400">تدفق صاعد</div>
+                    <div class="text-[10px] text-emerald-400">شراء منفذ حقيقي</div>
                     <div id="hour-buy-vol" class="text-xs font-mono font-bold text-white mt-0.5">--</div>
                 </div>
                 <div class="bg-[#181a20] border border-rose-500/20 rounded-lg py-1.5 px-2">
-                    <div class="text-[10px] text-rose-400">تدفق هابط</div>
+                    <div class="text-[10px] text-rose-400">بيع منفذ حقيقي</div>
                     <div id="hour-sell-vol" class="text-xs font-mono font-bold text-white mt-0.5">--</div>
                 </div>
             </div>
@@ -211,7 +211,7 @@
             </div>
 
             <div id="paper-trades-list" class="space-y-2 max-h-60 overflow-y-auto text-[11px]">
-                <div class="text-center text-gray-500 py-2">يبحث بين العملات (≤ $1 • حتى 200 عملة • أول 6 ساعات) عن اختراق شراء أعلى + سيولة بيع بعيدة + حركة سريعة • هدف ربح 50%...</div>
+                <div class="text-center text-gray-500 py-2">يبحث بين العملات (≤ $1 • حتى 200 عملة • أول 6 ساعات) عن اختراق شراء منفذ أعلى + سيولة بيع بعيدة + حركة سريعة • هدف ربح 50%...</div>
             </div>
         </div>
 
@@ -230,9 +230,9 @@
                     </div>
                 </div>
                 <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
-                    <span id="liq-light-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="liq-light-buy" class="font-mono text-emerald-400">شراء منفذ: --</span>
                     <span id="liq-light-dom" class="font-bold text-gray-300">سيولة القاع: --</span>
-                    <span id="liq-light-sell" class="font-mono text-rose-400">هبوط: --</span>
+                    <span id="liq-light-sell" class="font-mono text-rose-400">بيع منفذ: --</span>
                 </div>
             </div>
 
@@ -248,9 +248,9 @@
                     </div>
                 </div>
                 <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
-                    <span id="liq-mid-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="liq-mid-buy" class="font-mono text-emerald-400">شراء منفذ: --</span>
                     <span id="liq-mid-dom" class="font-bold text-gray-300">سيولة القاع: --</span>
-                    <span id="liq-mid-sell" class="font-mono text-rose-400">هبوط: --</span>
+                    <span id="liq-mid-sell" class="font-mono text-rose-400">بيع منفذ: --</span>
                 </div>
             </div>
 
@@ -266,9 +266,9 @@
                     </div>
                 </div>
                 <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
-                    <span id="liq-deep-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="liq-deep-buy" class="font-mono text-emerald-400">شراء منفذ: --</span>
                     <span id="liq-deep-dom" class="font-bold text-gray-300">سيولة القاع: --</span>
-                    <span id="liq-deep-sell" class="font-mono text-rose-400">هبوط: --</span>
+                    <span id="liq-deep-sell" class="font-mono text-rose-400">بيع منفذ: --</span>
                 </div>
             </div>
         </div>
@@ -288,9 +288,9 @@
                     </div>
                 </div>
                 <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
-                    <span id="rliq-light-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="rliq-light-buy" class="font-mono text-emerald-400">شراء منفذ: --</span>
                     <span id="rliq-light-dom" class="font-bold text-gray-300">سيولة المقاومة: --</span>
-                    <span id="rliq-light-sell" class="font-mono text-rose-400">هبوط: --</span>
+                    <span id="rliq-light-sell" class="font-mono text-rose-400">بيع منفذ: --</span>
                 </div>
             </div>
 
@@ -306,9 +306,9 @@
                     </div>
                 </div>
                 <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
-                    <span id="rliq-mid-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="rliq-mid-buy" class="font-mono text-emerald-400">شراء منفذ: --</span>
                     <span id="rliq-mid-dom" class="font-bold text-gray-300">سيولة المقاومة: --</span>
-                    <span id="rliq-mid-sell" class="font-mono text-rose-400">هبوط: --</span>
+                    <span id="rliq-mid-sell" class="font-mono text-rose-400">بيع منفذ: --</span>
                 </div>
             </div>
 
@@ -324,9 +324,9 @@
                     </div>
                 </div>
                 <div class="mt-2.5 pt-2 border-t border-[#2b313a]/80 flex items-center justify-between text-[11px]">
-                    <span id="rliq-deep-buy" class="font-mono text-emerald-400">صعود: --</span>
+                    <span id="rliq-deep-buy" class="font-mono text-emerald-400">شراء منفذ: --</span>
                     <span id="rliq-deep-dom" class="font-bold text-gray-300">سيولة المقاومة: --</span>
-                    <span id="rliq-deep-sell" class="font-mono text-rose-400">هبوط: --</span>
+                    <span id="rliq-deep-sell" class="font-mono text-rose-400">بيع منفذ: --</span>
                 </div>
             </div>
         </div>
@@ -394,7 +394,7 @@
         let PAPER_TARGETS = buildTargetsFromSymbols(ACTIVE_SYMBOLS);
         let trackedUniverseCount = MAX_UNIVERSE_COINS;
 
-        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v28';
+        const PAPER_STORAGE_KEY = 'hour_radar_paper_trades_v29';
         const DEFAULT_SETTINGS = { trailGuard: false, rebreakGuard: false, closeAtHourEnd: false, closeAtFirstRes: false };
 
         function buildTargetsFromSymbols(symbolList) {
@@ -429,7 +429,7 @@
         let searchedPhase = 'INIT';
         let searchedDipCount = 0;
         let searchedReclaimCount = 0;
-        let searchedBreakoutEvents = []; // يسجل كل اختراق جديد خلال اليوم مع ساعته وحجم الشراء/البيع الثابت
+        let searchedBreakoutEvents = []; // يسجل كل اختراق جديد خلال اليوم مع ساعته وحجم الشراء/البيع المنفذ الثابت
         let searchedPeakProfitUsd = 0;
         let searchedPeakProfitPct = 0;
         let searchedPeakPrice = null;
@@ -716,7 +716,7 @@
                 boxEl.className = 'bg-emerald-500/10 border border-emerald-500/40 rounded-lg p-2.5 mt-2 text-[11px]';
                 badgeEl.className = 'font-bold text-emerald-400';
                 badgeEl.innerText = `🚀 سريع الحركة (متوسط +${avgPushPct.toFixed(1)}% • أيام ≥5%: ${fast5Rate.toFixed(0)}%)`;
-                ruleEl.innerText = `مؤهل لدخول البوت خلال أول 6 ساعات عند توفر الشراء الأعلى وسيولة البيع البعيدة • إغلاق تلقائي عند ربح 50%.`;
+                ruleEl.innerText = `مؤهل لدخول البوت خلال أول 6 ساعات عند توفر الشراء المنفذ الأعلى وسيولة البيع البعيدة • إغلاق تلقائي عند ربح 50%.`;
             } else if (isSlow) {
                 boxEl.className = 'bg-amber-500/10 border border-amber-500/40 rounded-lg p-2.5 mt-2 text-[11px]';
                 badgeEl.className = 'font-bold text-amber-300';
@@ -779,7 +779,7 @@
                         ? '<span class="bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.5 rounded text-[9px]">الأحدث المثبت</span>'
                         : '<span class="bg-[#0b0e11] text-gray-400 border border-[#2b313a] px-1.5 py-0.5 rounded text-[9px]">مثبت</span>';
                     return `<div class="flex items-center justify-between gap-2 py-0.5">
-                        <span class="${isLatest ? 'text-emerald-300 font-bold' : 'text-gray-300'}">${z.name} (${fmt(z.price)}) • بيع ${z.sellPct}%</span>
+                        <span class="${isLatest ? 'text-emerald-300 font-bold' : 'text-gray-300'}">${z.name} (${fmt(z.price)}) • بيع منفذ ${z.sellPct}%</span>
                         <span class="flex items-center gap-1.5 text-gray-400">${z.closedAboveAt} ${tag}</span>
                     </div>`;
                 }).join('');
@@ -794,8 +794,8 @@
             if (!nextSellWall) {
                 boxEl.className = 'bg-emerald-500/10 border border-emerald-500/40 rounded-lg p-2.5 mt-2 text-[11px]';
                 badgeEl.className = 'font-bold text-emerald-400';
-                badgeEl.innerText = '🟢 سيولة البيع بعيدة / لا يوجد جدار بيع قريب';
-                ruleEl.innerText = `يحقق شرط سيولة البيع البعيدة (> ${FAR_SELL_LIQUIDITY_MIN_PCT}%) لدخول البوت عند توفر الشراء الأعلى والسرعة وخلال أول 6 ساعات.`;
+                badgeEl.innerText = '🟢 سيولة البيع المنفذ بعيدة / لا يوجد جدار بيع قريب';
+                ruleEl.innerText = `يحقق شرط سيولة البيع البعيدة (> ${FAR_SELL_LIQUIDITY_MIN_PCT}%) لدخول البوت عند توفر الشراء المنفذ الأعلى والسرعة وخلال أول 6 ساعات.`;
                 return;
             }
 
@@ -803,18 +803,18 @@
             if (evalResult.state === 'NEAR') {
                 boxEl.className = 'bg-rose-500/10 border border-rose-500/40 rounded-lg p-2.5 mt-2 text-[11px]';
                 badgeEl.className = 'font-bold text-rose-400';
-                badgeEl.innerText = `🔴 سيولة بيع قريبة (+${distPct.toFixed(2)}% عند ${fmt(nextSellWall.price)})`;
-                ruleEl.innerText = `سيولة البيع قريبة (${nextSellWall.name} • بيع ${nextSellWall.sellPct}%). البوت لا يدخل حتى تصبح سيولة البيع بعيدة (> ${FAR_SELL_LIQUIDITY_MIN_PCT}%).`;
+                badgeEl.innerText = `🔴 سيولة بيع منفذ قريبة (+${distPct.toFixed(2)}% عند ${fmt(nextSellWall.price)})`;
+                ruleEl.innerText = `سيولة البيع المنفذ قريبة (${nextSellWall.name} • بيع منفذ ${nextSellWall.sellPct}%). البوت لا يدخل حتى تصبح سيولة البيع بعيدة (> ${FAR_SELL_LIQUIDITY_MIN_PCT}%).`;
             } else if (evalResult.state === 'MEDIUM') {
                 boxEl.className = 'bg-amber-500/10 border border-amber-500/40 rounded-lg p-2.5 mt-2 text-[11px]';
                 badgeEl.className = 'font-bold text-amber-300';
-                badgeEl.innerText = `🟡 سيولة بيع متوسطة البعد (+${distPct.toFixed(2)}% عند ${fmt(nextSellWall.price)})`;
-                ruleEl.innerText = `سيولة البيع أقل من ${FAR_SELL_LIQUIDITY_MIN_PCT}% (${nextSellWall.name} • بيع ${nextSellWall.sellPct}%). يُشترط أن تكون بعيدة (> ${FAR_SELL_LIQUIDITY_MIN_PCT}%) للدخول.`;
+                badgeEl.innerText = `🟡 سيولة بيع منفذ متوسطة البعد (+${distPct.toFixed(2)}% عند ${fmt(nextSellWall.price)})`;
+                ruleEl.innerText = `سيولة البيع المنفذ أقل من ${FAR_SELL_LIQUIDITY_MIN_PCT}% (${nextSellWall.name} • بيع منفذ ${nextSellWall.sellPct}%). يُشترط أن تكون بعيدة (> ${FAR_SELL_LIQUIDITY_MIN_PCT}%) للدخول.`;
             } else {
                 boxEl.className = 'bg-emerald-500/10 border border-emerald-500/40 rounded-lg p-2.5 mt-2 text-[11px]';
                 badgeEl.className = 'font-bold text-emerald-400';
-                badgeEl.innerText = `🟢 سيولة بيع بعيدة (+${distPct.toFixed(2)}% عند ${fmt(nextSellWall.price)})`;
-                ruleEl.innerText = `سيولة البيع بعيدة (${nextSellWall.name} • بيع ${nextSellWall.sellPct}%) — شرط المسافة متحقق للدخول إذا كان الشراء أعلى والعملة سريعة وخلال أول 6 ساعات.`;
+                badgeEl.innerText = `🟢 سيولة بيع منفذ بعيدة (+${distPct.toFixed(2)}% عند ${fmt(nextSellWall.price)})`;
+                ruleEl.innerText = `سيولة البيع المنفذ بعيدة (${nextSellWall.name} • بيع منفذ ${nextSellWall.sellPct}%) — شرط المسافة متحقق للدخول إذا كان الشراء المنفذ أعلى والعملة سريعة وخلال أول 6 ساعات.`;
             }
         }
 
@@ -974,10 +974,10 @@
                     return `<div class="py-1 ${idx > 0 ? 'border-t border-[#2b313a]/60' : ''}">
                         <div class="flex items-center justify-between gap-2 text-[10px]">
                             <span class="font-bold text-yellow-400">${domIcon} اختراق #${idx + 1} • ${ev.hourLabel}</span>
-                            <span class="font-bold ${domColor}">${ev.buyVol > ev.sellVol ? 'شراء أعلى' : 'بيع أعلى'}</span>
+                            <span class="font-bold ${domColor}">${ev.buyVol > ev.sellVol ? 'شراء منفذ أعلى' : 'بيع منفذ أعلى'}</span>
                         </div>
                         <div class="text-[10px] font-mono ${domColor} mt-0.5">
-                            شراء ${formatVol(ev.buyVol)} (${bPct}%) / بيع ${formatVol(ev.sellVol)} (${sPct}%)
+                            شراء منفذ ${formatVol(ev.buyVol)} (${bPct}%) / بيع منفذ ${formatVol(ev.sellVol)} (${sPct}%)
                         </div>
                     </div>`;
                 }).join('');
@@ -991,23 +991,23 @@
                 const lSellPct = 100 - lBuyPct;
                 if (latestEv.buyVol > latestEv.sellVol) {
                     verdictEl.className = 'text-xs font-black text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded-lg p-2.5 text-center mb-2.5';
-                    verdictEl.innerText = `🟢 إجمالي الاختراقات: ${searchedBreakoutEvents.length} • آخرها (${latestEv.hourLabel}): شراء أكبر (${lBuyPct}% شراء / ${lSellPct}% بيع)`;
+                    verdictEl.innerText = `🟢 إجمالي الاختراقات: ${searchedBreakoutEvents.length} • آخرها (${latestEv.hourLabel}): شراء منفذ أكبر (${lBuyPct}% شراء / ${lSellPct}% بيع)`;
                 } else {
                     verdictEl.className = 'text-xs font-black text-rose-300 bg-rose-500/15 border border-rose-500/40 rounded-lg p-2.5 text-center mb-2.5';
-                    verdictEl.innerText = `🔴 إجمالي الاختراقات: ${searchedBreakoutEvents.length} • آخرها (${latestEv.hourLabel}): شراء أقل (${lBuyPct}% شراء / ${lSellPct}% بيع)`;
+                    verdictEl.innerText = `🔴 إجمالي الاختراقات: ${searchedBreakoutEvents.length} • آخرها (${latestEv.hourLabel}): شراء منفذ أقل (${lBuyPct}% شراء / ${lSellPct}% بيع)`;
                 }
             } else {
                 volEl.innerText = '--';
                 volEl.className = 'font-mono font-bold text-gray-500';
                 verdictEl.className = 'text-xs font-black text-gray-400 bg-[#181a20] border border-[#2b313a] rounded-lg p-2.5 text-center mb-2.5';
-                verdictEl.innerText = '⏳ لم يخترق الافتتاح اليوم لتحديد حجم الشراء والبيع في ساعة الاختراق';
+                verdictEl.innerText = '⏳ لم يخترق الافتتاح اليوم لتحديد حجم الشراء والبيع المنفذ في ساعة الاختراق';
             }
 
             cyclesEl.innerText = `كسر: ${searchedDipCount} • اختراق: ${searchedReclaimCount}`;
 
             const aboveLowPct = actualLow > 0 ? ((currPrice - actualLow) / actualLow) * 100 : 0;
             if (reclaimedNow && buyVol > sellVol && aboveLowPct >= 0.8) {
-                strengthEl.innerText = `💪 قوية فوق القاع (+${aboveLowPct.toFixed(2)}%) والشراء أعلى`;
+                strengthEl.innerText = `💪 قوية فوق القاع (+${aboveLowPct.toFixed(2)}%) والشراء المنفذ أعلى`;
                 strengthEl.className = 'font-bold text-emerald-400';
             } else if (hasConfirmedReclaim && currPrice < openPrice && searchedPeakProfitUsd > 0) {
                 strengthEl.innerText = `🔥 حققت قمة ربح +$${searchedPeakProfitUsd.toFixed(2)} بعد الاختراق ثم كسرت تحت الافتتاح`;
@@ -1035,7 +1035,7 @@
             }
 
             const priceTag = currPrice <= 1.0 ? 'سعرها ≤ $1' : 'سعرها أعلى من $1';
-            noteEl.innerText = `${priceTag} • كل اختراق يُثبّت بساعته وأحجام الشراء والبيع الخاصة بتلك الساعة.`;
+            noteEl.innerText = `${priceTag} • الحجم المنفذ فقط (Taker Buy مقابل Taker Sell) بدون أوامر معلقة.`;
         }
 
         function processBotForSymbol(sym, periodOpenTime, openPrice, actualHigh, actualLow, currPrice, buyVol, sellVol, meta = {}) {
@@ -1228,7 +1228,7 @@
             countEl.innerText = `${activeTrades.length} / ${MAX_DAILY_TRADES}`;
 
             if (!activeTrades.length) {
-                listEl.innerHTML = `<div class="text-center text-gray-500 py-2">يبحث بين العملات (≤ $1 • حتى ${trackedUniverseCount} عملة • أول 6 ساعات) عن اختراق شراء أعلى + سيولة بيع بعيدة + حركة سريعة • إغلاق تلقائي عند ربح 50%...</div>`;
+                listEl.innerHTML = `<div class="text-center text-gray-500 py-2">يبحث بين العملات (≤ $1 • حتى ${trackedUniverseCount} عملة • أول 6 ساعات) عن اختراق شراء منفذ أعلى + سيولة بيع بعيدة + حركة سريعة • هدف ربح 50%...</div>`;
                 return;
             }
 
@@ -1245,7 +1245,7 @@
                     : '';
                 const w = botWatchers[t.symbol];
                 const flowCond = w?.buyDominant
-                    ? '<span class="text-emerald-400">شراء أعلى • سريع • سيولة بيع بعيدة</span>'
+                    ? '<span class="text-emerald-400">شراء منفذ أعلى • سريع • سيولة بيع بعيدة</span>'
                     : '<span class="text-amber-300">لا تُغلق بالكسر تحت الفتح (يدوي فقط)</span>';
                 const cycleInfo = `<span class="text-gray-400">صفقة #${t.cycle || 1} من ${MAX_DAILY_TRADES}</span>`;
 
@@ -1467,8 +1467,15 @@
             return Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
         }
 
+        // يعتمد على حجم الشراء المنفذ الحقيقي (Taker Buy = c[9]) والبيع المنفذ الحقيقي (c[5] - c[9])
         function calcCandleVolumesV5(c) {
-            const totalVol = Number(c[5]);
+            const totalVol = Number(c[5]) || 0;
+            const takerBuyVol = Number(c[9]);
+            if (Number.isFinite(takerBuyVol) && takerBuyVol >= 0 && totalVol >= 0) {
+                const buyVol = Math.min(totalVol, takerBuyVol);
+                const sellVol = Math.max(0, totalVol - buyVol);
+                return { totalVol, buyVol, sellVol };
+            }
             const high = Number(c[2]);
             const low = Number(c[3]);
             const close = Number(c[4]);
@@ -1510,15 +1517,15 @@
             const sellPct = 100 - buyPct;
             const sellDominant = sellSum > buySum;
             const domText = buySum > sellSum
-                ? `صعود أغلب (${buyPct}%)`
-                : `هبوط أغلب (${sellPct}%)`;
+                ? `شراء منفذ أغلب (${buyPct}%)`
+                : `بيع منفذ أغلب (${sellPct}%)`;
             const domClass = buySum > sellSum
                 ? 'font-bold text-emerald-400'
                 : 'font-bold text-rose-400';
 
             return {
-                buyText: `صعود: ${formatVol(buySum)}`,
-                sellText: `هبوط: ${formatVol(sellSum)}`,
+                buyText: `شراء منفذ: ${formatVol(buySum)}`,
+                sellText: `بيع منفذ: ${formatVol(sellSum)}`,
                 domText,
                 domClass,
                 buyPct,
@@ -1541,19 +1548,19 @@
 
             if (!buyersLead) {
                 slimPoints += 2;
-                notes.push('التدفق الهابط أعلى من الصاعد');
+                notes.push('حجم البيع المنفذ أعلى من الشراء المنفذ');
             } else {
-                notes.push('التدفق الصاعد متفوق حالياً');
+                notes.push('حجم الشراء المنفذ متفوق حالياً');
             }
 
             if (volRatio < 0.55) {
                 slimPoints += 2;
-                notes.push(`حجم اليوم منخفض (${Math.round(volRatio * 100)}% من المتوسط)`);
+                notes.push(`حجم التنفيذ اليوم منخفض (${Math.round(volRatio * 100)}% من المتوسط)`);
             } else if (volRatio < 0.85) {
                 slimPoints += 1;
-                notes.push(`حجم متوسط/هادئ (${Math.round(volRatio * 100)}% من المتوسط)`);
+                notes.push(`حجم تنفيذ متوسط/هادئ (${Math.round(volRatio * 100)}% من المتوسط)`);
             } else {
-                notes.push(`حجم نشط (${Math.round(volRatio * 100)}% من المتوسط)`);
+                notes.push(`حجم تنفيذ نشط (${Math.round(volRatio * 100)}% من المتوسط)`);
             }
 
             if (roomToFirstRes > 0 && roomToFirstRes <= openPrice * 0.004) {
@@ -1569,7 +1576,7 @@
                 pushBox.className = "mt-2.5 pt-2.5 border-t border-amber-500/30 rounded-lg p-2.5 text-[11px] text-center bg-amber-500/10 leading-relaxed";
                 pushTitle.className = "font-bold text-amber-300";
                 pushTitle.innerText = `⚠️ احتمال ارتفاع محدود — نطاق مرجح قريب: ${fmt(lightHigh)}`;
-                pushReason.innerText = `${notes.join(' • ')}. راقب استمرار الزخم قبل الاعتماد على موجة يومية طويلة.`;
+                pushReason.innerText = `${notes.join(' • ')}. راقب استمرار الزخم المنفذ قبل الاعتماد على موجة يومية طويلة.`;
             } else if (slimPoints >= 1) {
                 pushBox.className = "mt-2.5 pt-2.5 border-t border-sky-500/30 rounded-lg p-2.5 text-[11px] text-center bg-sky-500/10 leading-relaxed";
                 pushTitle.className = "font-bold text-sky-300";
@@ -1578,8 +1585,8 @@
             } else {
                 pushBox.className = "mt-2.5 pt-2.5 border-t border-emerald-500/30 rounded-lg p-2.5 text-[11px] text-center bg-emerald-500/10 leading-relaxed";
                 pushTitle.className = "font-bold text-emerald-300";
-                pushTitle.innerText = `🚀 زخم صعود داعم لموجة يومية أوسع — الأهداف: ${fmt(lightHigh)} ← ${fmt(midHigh)}`;
-                pushReason.innerText = `${notes.join(' • ')}. التدفق والحجم يدعمان حركة صاعدة أوسع.`;
+                pushTitle.innerText = `🚀 زخم شراء منفذ داعم لموجة يومية أوسع — الأهداف: ${fmt(lightHigh)} ← ${fmt(midHigh)}`;
+                pushReason.innerText = `${notes.join(' • ')}. التدفق المنفذ والحجم يدعمان حركة صاعدة أوسع.`;
             }
         }
 
@@ -1631,10 +1638,10 @@
 
                 const domEl = document.getElementById('hour-dominant');
                 if (currVols.buyVol > currVols.sellVol) {
-                    domEl.innerText = 'المسيطر: صعود';
+                    domEl.innerText = 'المسيطر: شراء منفذ';
                     domEl.className = 'font-bold text-emerald-400';
                 } else {
-                    domEl.innerText = 'المسيطر: هبوط';
+                    domEl.innerText = 'المسيطر: بيع منفذ';
                     domEl.className = 'font-bold text-rose-400';
                 }
 
@@ -1737,7 +1744,7 @@
 
                 const eventLine = document.getElementById('event-signal-line');
                 const highAboveLine = document.getElementById('high-above-open-line');
-                const volSummary = `صعود: ${formatVol(currVols.buyVol)} | هبوط: ${formatVol(currVols.sellVol)}`;
+                const volSummary = `شراء منفذ: ${formatVol(currVols.buyVol)} | بيع منفذ: ${formatVol(currVols.sellVol)}`;
 
                 if (brokeOpenThenReclaimed && highestAfterReclaim !== null) {
                     const gainAboveOpen = Math.max(0, highestAfterReclaim - openPrice);
