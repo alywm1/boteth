@@ -297,8 +297,17 @@ async function refresh200CoinUniverse(force = false) {
     }
 }
 
-function calcCandleVolumesFromValues(open, high, low, close, totalVol) {
+// يعتمد على حجم الشراء المنفذ الحقيقي (Taker Buy) والبيع المنفذ الحقيقي (Total - Taker Buy)
+function calcCandleVolumesFromValues(open, high, low, close, totalVol, takerBuyVol = null) {
     const vol = Number(totalVol) || 0;
+    const tbv = Number(takerBuyVol);
+
+    if (Number.isFinite(tbv) && tbv >= 0 && vol >= 0) {
+        const buyVol = Math.min(vol, tbv);
+        const sellVol = Math.max(0, vol - buyVol);
+        return { totalVol: vol, buyVol, sellVol };
+    }
+
     const h = Number(high);
     const l = Number(low);
     const c = Number(close);
@@ -319,7 +328,7 @@ function calcZoneLiquidityFromHistory(closedCandles, targetLevel, bandRadius) {
         const l = Number(c[3]);
         const h = Number(c[2]);
         if (l <= targetLevel + radius && h >= targetLevel - radius) {
-            const vols = calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5]);
+            const vols = calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5], c[9]);
             buySum += vols.buyVol;
             sellSum += vols.sellVol;
             matchedCount++;
@@ -328,7 +337,7 @@ function calcZoneLiquidityFromHistory(closedCandles, targetLevel, bandRadius) {
 
     if (matchedCount === 0) {
         closedCandles.slice(-6).forEach(c => {
-            const vols = calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5]);
+            const vols = calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5], c[9]);
             buySum += vols.buyVol * 0.35;
             sellSum += vols.sellVol * 0.35;
         });
@@ -485,7 +494,7 @@ function processSymbolTickData(sym, tick) {
     const currPrice = parseFloat(tick.currPrice);
     if (!Number.isFinite(currPrice) || !Number.isFinite(openPrice) || currPrice <= 0) return;
 
-    const vols = calcCandleVolumesFromValues(openPrice, actualHigh, actualLow, currPrice, tick.totalVol);
+    const vols = calcCandleVolumesFromValues(openPrice, actualHigh, actualLow, currPrice, tick.totalVol, tick.takerBuyVol);
     state.prices[sym] = currPrice;
 
     const cache = symbolAnalysisCache[sym];
@@ -708,7 +717,8 @@ function processSymbolKlines(sym, klines) {
         actualHigh: parseFloat(currKline[2]),
         actualLow: parseFloat(currKline[3]),
         currPrice: parseFloat(currKline[4]),
-        totalVol: parseFloat(currKline[5])
+        totalVol: parseFloat(currKline[5]),
+        takerBuyVol: parseFloat(currKline[9])
     };
     latestPeriodCandle[sym] = Object.assign({}, tickObj);
     processSymbolTickData(sym, tickObj);
@@ -773,7 +783,7 @@ function connectBinanceWebSocket() {
         socket.addEventListener('open', () => {
             wsReconnectTimer = null;
             lastWsMessageAt = Date.now();
-            console.log(`[WS] Connected (${SYMBOLS.length} coins, TP=50%, early6h, manual close on open break) to ${baseWs}`);
+            console.log(`[WS] Connected (${SYMBOLS.length} coins, real taker buy/sell, TP=50%, early6h) to ${baseWs}`);
         });
 
         socket.addEventListener('message', (event) => {
@@ -797,7 +807,8 @@ function connectBinanceWebSocket() {
                         actualHigh: parseFloat(k.h),
                         actualLow: parseFloat(k.l),
                         currPrice: parseFloat(k.c),
-                        totalVol: parseFloat(k.v)
+                        totalVol: parseFloat(k.v),
+                        takerBuyVol: parseFloat(k.V)
                     };
                     processSymbolTickData(sym, latestPeriodCandle[sym]);
                     return;
@@ -805,11 +816,18 @@ function connectBinanceWebSocket() {
 
                 if (data.e === 'aggTrade' && latestPeriodCandle[sym]) {
                     const tradePrice = parseFloat(data.p);
+                    const tradeQty = parseFloat(data.q);
                     if (!Number.isFinite(tradePrice)) return;
                     const c = latestPeriodCandle[sym];
                     c.currPrice = tradePrice;
                     if (tradePrice > c.actualHigh) c.actualHigh = tradePrice;
                     if (tradePrice < c.actualLow) c.actualLow = tradePrice;
+                    if (Number.isFinite(tradeQty) && tradeQty > 0) {
+                        c.totalVol = (Number(c.totalVol) || 0) + tradeQty;
+                        if (data.m === false) {
+                            c.takerBuyVol = (Number(c.takerBuyVol) || 0) + tradeQty;
+                        }
+                    }
                     processSymbolTickData(sym, c);
                 }
             } catch (e) {
@@ -921,7 +939,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
-    console.log(`Daily Small-Cap Radar Server (up to ${MAX_UNIVERSE_COINS} coins, TP=50%, early6h, manual close on open break) running on http://localhost:${PORT}`);
+    console.log(`Daily Small-Cap Radar Server (up to ${MAX_UNIVERSE_COINS} coins, real taker buy/sell, TP=50%, early6h) running on http://localhost:${PORT}`);
     refresh200CoinUniverse(true).finally(() => pollAllSymbols(true));
     connectBinanceWebSocket();
     setInterval(() => pollAllSymbols(false), FALLBACK_POLL_MS);
