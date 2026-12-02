@@ -1,0 +1,989 @@
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = process.env.PORT || 3000;
+const STATE_FILE = path.join(__dirname, 'radar_state.json');
+const HTML_FILE = path.join(__dirname, 'index.html');
+const FALLBACK_POLL_MS = 1000;
+const UNIVERSE_REFRESH_MS = 15 * 60 * 1000;
+const WAKE_GRACE_MS = 20000;
+const GAP_THRESHOLD_MS = 5000;
+const SELF_PING_MS = 10 * 60 * 1000;
+const WS_RECONNECT_MS = 2000;
+const MAX_OPEN_SLIPPAGE_PCT = 0.0005;
+const COOLDOWN_MS = 60000;
+const CONFIRM_TICKS_REQUIRED = 2;
+const MAX_SYMBOL_PRICE_USD = 1.0;
+const MAX_UNIVERSE_COINS = 200;
+const MAX_DAILY_TRADES = 10;
+const MAX_TRADES_PER_SYMBOL_DAILY = 1;
+const FAR_SELL_LIQUIDITY_MIN_PCT = 3.5;
+const NOTIONAL_USD = 1000;
+const TP_PROFIT_PCT = 0.50; // 50% من قيمة الصفقة ($500 على صفقة $1,000)
+const TP_TARGET_USD = NOTIONAL_USD * TP_PROFIT_PCT;
+
+const BINANCE_ENDPOINTS = [
+    'https://data-api.binance.vision',
+    'https://api-gcp.binance.com',
+    'https://api1.binance.com',
+    'https://api.binance.com'
+];
+
+const BINANCE_WS_ENDPOINTS = [
+    'wss://data-stream.binance.vision/stream',
+    'wss://stream.binance.com:9443/stream'
+];
+
+const EXCLUDED_SUFFIXES = ['UPUSDT', 'DOWNUSDT', 'BULLUSDT', 'BEARUSDT'];
+const SEED_COINS = [
+    'PEPEUSDT', 'SHIBUSDT', 'FLOKIUSDT', 'BONKUSDT', 'WIFUSDT', 'SUIUSDT', 'SEIUSDT', 'APTUSDT', 'ARBUSDT', 'OPUSDT',
+    'SANDUSDT', 'MANAUSDT', 'GALAUSDT', 'CHZUSDT', 'ENJUSDT', 'VETUSDT', 'ALGOUSDT', 'XLMUSDT', 'HBARUSDT', 'JASMYUSDT'
+];
+
+let SYMBOLS = [...SEED_COINS];
+let PAPER_TARGETS = buildTargetsFromSymbols(SYMBOLS);
+
+const DEFAULT_SETTINGS = {
+    trailGuard: false,
+    rebreakGuard: false, // لا يغلق تلقائياً عند الكسر تحت الفتح
+    closeAtHourEnd: false,
+    closeAtFirstRes: false
+};
+
+let lastPollAt = Date.now();
+let lastUniverseRefreshAt = 0;
+let graceUntil = Date.now() + WAKE_GRACE_MS;
+let ws = null;
+let wsEndpointIndex = 0;
+let wsReconnectTimer = null;
+let lastWsMessageAt = 0;
+
+const symbolAnalysisCache = {};
+const latestPeriodCandle = {};
+const latestClosed15m = {};
+
+function buildTargetsFromSymbols(symbolList) {
+    const map = {};
+    symbolList.forEach(sym => {
+        const tpUsd = Number((NOTIONAL_USD * TP_PROFIT_PCT).toFixed(2));
+        map[sym] = {
+            label: sym.replace(/USDT$/, ''),
+            timeframe: '1d',
+            notionalUsd: NOTIONAL_USD,
+            tpPct: TP_PROFIT_PCT,
+            tpUsd,
+            minTrailPeakUsd: 0,
+            maxPriceUsd: MAX_SYMBOL_PRICE_USD
+        };
+    });
+    return map;
+}
+
+function initSymbolStructures(symbolList) {
+    symbolList.forEach(s => {
+        if (!symbolAnalysisCache[s]) {
+            symbolAnalysisCache[s] = {
+                periodOpenTime: null,
+                firstRes: null,
+                isFastCoin: false,
+                resistancesList: []
+            };
+        }
+        if (!(s in latestPeriodCandle)) {
+            latestPeriodCandle[s] = null;
+        }
+        if (!(s in latestClosed15m)) {
+            latestClosed15m[s] = null;
+        }
+        if (state && state.watchers && !state.watchers[s]) {
+            state.watchers[s] = createFreshWatcher();
+        }
+        if (state && state.prices && !(s in state.prices)) {
+            state.prices[s] = null;
+        }
+        if (state && state.resistances && !(s in state.resistances)) {
+            state.resistances[s] = null;
+        }
+    });
+}
+
+function createFreshWatcher() {
+    return {
+        timeframe: null,
+        periodOpenTime: null,
+        dippedBelowOpen: false,
+        liveDippedBelowOpen: false,
+        armedForReclaim: false,
+        reclaimConfirmTicks: 0,
+        reentryHighPrice: null,
+        reentryCount: 0,
+        buyDominant: false,
+        isFastCoin: false,
+        farSellLiquidity: false,
+        sellDistPct: null,
+        closed15mAboveOpen: false,
+        cycleCount: 0,
+        lastCloseAt: 0,
+        lastSkipReason: null,
+        lastTickCheck: null
+    };
+}
+
+function getUtcDayKey() {
+    return new Date().toISOString().slice(0, 10);
+}
+
+function buildEmptyMap() {
+    const obj = {};
+    SYMBOLS.forEach(s => { obj[s] = null; });
+    return obj;
+}
+
+function buildEmptyWatchers() {
+    const obj = {};
+    SYMBOLS.forEach(s => { obj[s] = createFreshWatcher(); });
+    return obj;
+}
+
+function sanitizeSettings(rawSettings = {}) {
+    return Object.assign({}, DEFAULT_SETTINGS, rawSettings, {
+        trailGuard: false,
+        rebreakGuard: false
+    });
+}
+
+function createFreshState(settings = DEFAULT_SETTINGS) {
+    return {
+        dayKey: getUtcDayKey(),
+        trades: [],
+        settings: sanitizeSettings(settings),
+        prices: buildEmptyMap(),
+        resistances: buildEmptyMap(),
+        watchers: buildEmptyWatchers()
+    };
+}
+
+function loadState() {
+    const today = getUtcDayKey();
+    try {
+        if (fs.existsSync(STATE_FILE)) {
+            const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+            if (raw && raw.dayKey === today && Array.isArray(raw.trades)) {
+                const mergedWatchers = buildEmptyWatchers();
+                if (raw.watchers && typeof raw.watchers === 'object') {
+                    Object.keys(raw.watchers).forEach(s => {
+                        mergedWatchers[s] = Object.assign({}, createFreshWatcher(), raw.watchers[s] || {});
+                    });
+                }
+                const filteredTrades = raw.trades.slice(0, MAX_DAILY_TRADES);
+                const mergedSettings = sanitizeSettings(raw.settings || {});
+                return Object.assign(createFreshState(mergedSettings), raw, {
+                    dayKey: today,
+                    trades: filteredTrades,
+                    settings: mergedSettings,
+                    prices: Object.assign(buildEmptyMap(), raw.prices || {}),
+                    resistances: Object.assign(buildEmptyMap(), raw.resistances || {}),
+                    watchers: mergedWatchers
+                });
+            }
+        }
+    } catch (err) {
+        console.error('Error loading radar_state.json:', err.message);
+    }
+    const fresh = createFreshState();
+    saveState(fresh);
+    return fresh;
+}
+
+function saveState(stateObj) {
+    try {
+        fs.writeFileSync(STATE_FILE, JSON.stringify(stateObj, null, 2), 'utf8');
+    } catch (err) {
+        console.error('Error saving radar_state.json:', err.message);
+    }
+}
+
+let state = loadState();
+initSymbolStructures(SYMBOLS);
+
+function ensureDay() {
+    const today = getUtcDayKey();
+    if (state.dayKey !== today) {
+        state = createFreshState(state.settings);
+        initSymbolStructures(SYMBOLS);
+        saveState(state);
+    }
+}
+
+function closeTradeByIdManual(tradeId) {
+    ensureDay();
+    let closedTrade = null;
+    state.trades.forEach(t => {
+        if (t && t.id === tradeId && t.status === 'OPEN') {
+            const livePrice = Number(state.prices[t.symbol]) || Number(t.entryPrice);
+            const pnl = (livePrice - t.entryPrice) * t.qty;
+            t.status = 'CLOSED';
+            t.closeReason = 'إغلاق يدوي';
+            t.exitPrice = livePrice;
+            t.realizedPnl = Number(pnl.toFixed(2));
+            t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+            if (state.watchers[t.symbol]) {
+                state.watchers[t.symbol].lastCloseAt = Date.now();
+            }
+            closedTrade = t;
+        }
+    });
+    if (closedTrade) {
+        saveState(state);
+    }
+    return closedTrade;
+}
+
+async function fetchJsonWithFallback(endpointPath, timeoutMs = 3500) {
+    for (const baseUrl of BINANCE_ENDPOINTS) {
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            let resp;
+            try {
+                resp = await fetch(`${baseUrl}${endpointPath}`, { signal: controller.signal });
+            } finally {
+                clearTimeout(timer);
+            }
+            if (resp.status === 451 || resp.status === 403 || !resp.ok) {
+                continue;
+            }
+            return await resp.json();
+        } catch (err) {
+            // جرب النقطة البديلة التالية
+        }
+    }
+    return null;
+}
+
+async function refresh200CoinUniverse(force = false) {
+    const nowMs = Date.now();
+    if (!force && (nowMs - lastUniverseRefreshAt) < UNIVERSE_REFRESH_MS) {
+        return;
+    }
+    const tickers = await fetchJsonWithFallback('/api/v3/ticker/24hr', 4500);
+    if (!Array.isArray(tickers) || !tickers.length) {
+        return;
+    }
+
+    const candidates = tickers
+        .filter(t => {
+            const sym = String(t.symbol || '').toUpperCase();
+            if (!sym.endsWith('USDT')) return false;
+            if (EXCLUDED_SUFFIXES.some(sfx => sym.endsWith(sfx))) return false;
+            const lastPrice = parseFloat(t.lastPrice);
+            if (!Number.isFinite(lastPrice) || lastPrice <= 0 || lastPrice > MAX_SYMBOL_PRICE_USD) return false;
+            const quoteVol = parseFloat(t.quoteVolume);
+            return Number.isFinite(quoteVol) && quoteVol > 0;
+        })
+        .sort((a, b) => parseFloat(b.quoteVolume) - parseFloat(a.quoteVolume))
+        .slice(0, MAX_UNIVERSE_COINS)
+        .map(t => String(t.symbol).toUpperCase());
+
+    if (candidates.length >= 20) {
+        const previousSet = new Set(SYMBOLS);
+        SYMBOLS = candidates;
+        PAPER_TARGETS = buildTargetsFromSymbols(SYMBOLS);
+        initSymbolStructures(SYMBOLS);
+        lastUniverseRefreshAt = nowMs;
+
+        const changedList = SYMBOLS.some(s => !previousSet.has(s)) || SYMBOLS.length !== previousSet.size;
+        if (changedList && ws) {
+            connectBinanceWebSocket();
+        }
+    }
+}
+
+// يعتمد على حجم الشراء المنفذ الحقيقي (Taker Buy) والبيع المنفذ الحقيقي (Total - Taker Buy)
+function calcCandleVolumesFromValues(open, high, low, close, totalVol, takerBuyVol = null) {
+    const vol = Number(totalVol) || 0;
+    const tbv = Number(takerBuyVol);
+
+    if (Number.isFinite(tbv) && tbv >= 0 && vol >= 0) {
+        const buyVol = Math.min(vol, tbv);
+        const sellVol = Math.max(0, vol - buyVol);
+        return { totalVol: vol, buyVol, sellVol };
+    }
+
+    const h = Number(high);
+    const l = Number(low);
+    const c = Number(close);
+    const range = h - l;
+    const ratio = range === 0 ? 0.5 : (c - l) / range;
+    const buyVol = vol * ratio;
+    const sellVol = vol - buyVol;
+    return { totalVol: vol, buyVol, sellVol };
+}
+
+function calcZoneLiquidityFromHistory(closedCandles, targetLevel, bandRadius) {
+    let buySum = 0;
+    let sellSum = 0;
+    let matchedCount = 0;
+    const radius = Math.max(bandRadius, Math.abs(targetLevel) * 0.002, 0.000001);
+
+    closedCandles.forEach(c => {
+        const l = Number(c[3]);
+        const h = Number(c[2]);
+        if (l <= targetLevel + radius && h >= targetLevel - radius) {
+            const vols = calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5], c[9]);
+            buySum += vols.buyVol;
+            sellSum += vols.sellVol;
+            matchedCount++;
+        }
+    });
+
+    if (matchedCount === 0) {
+        closedCandles.slice(-6).forEach(c => {
+            const vols = calcCandleVolumesFromValues(c[1], c[2], c[3], c[4], c[5], c[9]);
+            buySum += vols.buyVol * 0.35;
+            sellSum += vols.sellVol * 0.35;
+        });
+    }
+
+    return {
+        sellDominant: sellSum > buySum
+    };
+}
+
+function analyzeHistoryForSymbol(klines) {
+    if (!Array.isArray(klines) || klines.length < 5) {
+        return { firstRes: null, isFastCoin: false, resistancesList: [] };
+    }
+    const curr = klines[klines.length - 1];
+    const prev = klines[klines.length - 2];
+    const closed = klines.slice(0, -1);
+
+    const openPrice = parseFloat(curr[1]);
+    const actualHigh = parseFloat(curr[2]);
+    const currPrice = parseFloat(curr[4]);
+    const prevHigh = parseFloat(prev[2]);
+    if (!Number.isFinite(openPrice)) {
+        return { firstRes: null, isFastCoin: false, resistancesList: [] };
+    }
+
+    const bearPushes = [];
+    const allPushes = [];
+    const bullPushes = [];
+    const pushPcts = [];
+
+    closed.forEach(c => {
+        const o = parseFloat(c[1]);
+        const h = parseFloat(c[2]);
+        const close = parseFloat(c[4]);
+        const push = Math.max(0, h - o);
+        allPushes.push(push);
+        if (close < o) bearPushes.push(push);
+        else bullPushes.push(push);
+
+        if (o > 0 && h > o) {
+            pushPcts.push(((h - o) / o) * 100);
+        }
+    });
+
+    const totalDays = Math.max(1, closed.length);
+    const avgPushPct = pushPcts.length ? pushPcts.reduce((a, b) => a + b, 0) / pushPcts.length : 0;
+    const fast5Count = pushPcts.filter(p => p >= 5.0).length;
+    const fast8Count = pushPcts.filter(p => p >= 8.0).length;
+    const fast5Rate = (fast5Count / totalDays) * 100;
+
+    const todayPeak = Math.max(Number(currPrice) || 0, Number(actualHigh) || 0);
+    const todayPushPct = (openPrice > 0 && todayPeak > openPrice)
+        ? ((todayPeak - openPrice) / openPrice) * 100
+        : 0;
+
+    const isFastCoin = avgPushPct >= 6.5 || fast5Rate >= 35 || fast8Count >= 5 || todayPushPct >= 4.5;
+
+    const avgAllPush = allPushes.reduce((a, b) => a + b, 0) / Math.max(1, allPushes.length);
+    const avgBearPush = bearPushes.length ? bearPushes.reduce((a, b) => a + b, 0) / bearPushes.length : avgAllPush * 0.4;
+    const avgBullPush = bullPushes.length ? bullPushes.reduce((a, b) => a + b, 0) / bullPushes.length : avgAllPush * 1.4;
+    const maxBullPush = bullPushes.length ? Math.max(...bullPushes) : avgAllPush * 1.5;
+    const deepPush = Math.max(avgBullPush, maxBullPush * 0.75);
+
+    const lightHigh = openPrice + avgBearPush;
+    const midHigh = openPrice + avgAllPush;
+    const deepHigh = Math.max(openPrice + deepPush, prevHigh + (avgBearPush * 0.35));
+
+    const liq1 = calcZoneLiquidityFromHistory(closed, lightHigh, avgBearPush * 0.35);
+    const liq2 = calcZoneLiquidityFromHistory(closed, midHigh, avgAllPush * 0.35);
+    const liq3 = calcZoneLiquidityFromHistory(closed, deepHigh, avgBearPush * 0.45);
+
+    const resistancesList = [
+        { price: lightHigh, sellDominant: liq1.sellDominant },
+        { price: midHigh, sellDominant: liq2.sellDominant },
+        { price: deepHigh, sellDominant: liq3.sellDominant }
+    ].sort((a, b) => a.price - b.price);
+
+    return {
+        firstRes: Number(lightHigh.toFixed(6)),
+        isFastCoin,
+        resistancesList
+    };
+}
+
+function evaluateFarSellLiquidity(currPrice, resistancesList) {
+    if (!Array.isArray(resistancesList) || !currPrice || currPrice <= 0) {
+        return { farSellLiquidity: true, distPct: 99.0 };
+    }
+    const nextSellWall = resistancesList.find(r => r.price > currPrice && r.sellDominant);
+    if (!nextSellWall) {
+        return { farSellLiquidity: true, distPct: 99.0 };
+    }
+    const distPct = ((nextSellWall.price - currPrice) / currPrice) * 100;
+    return {
+        farSellLiquidity: distPct > FAR_SELL_LIQUIDITY_MIN_PCT,
+        distPct: Number(distPct.toFixed(2))
+    };
+}
+
+function noteTickGap() {
+    const nowMs = Date.now();
+    if ((nowMs - lastPollAt) > GAP_THRESHOLD_MS) {
+        graceUntil = nowMs + WAKE_GRACE_MS;
+        Object.keys(state.watchers || {}).forEach(sym => {
+            if (state.watchers[sym]) {
+                state.watchers[sym].liveDippedBelowOpen = false;
+                state.watchers[sym].armedForReclaim = false;
+                state.watchers[sym].reclaimConfirmTicks = 0;
+                state.watchers[sym].reentryHighPrice = null;
+            }
+        });
+    }
+    lastPollAt = nowMs;
+}
+
+async function fetchKlinesWithFallback(sym, interval = '1d', limit = 31) {
+    return await fetchJsonWithFallback(`/api/v3/klines?symbol=${sym}&interval=${interval}&limit=${limit}`, 2000);
+}
+
+async function refreshAnalysisForSymbol(sym, expectedOpenTime) {
+    const cfg = PAPER_TARGETS[sym];
+    if (!cfg) return null;
+    const cache = symbolAnalysisCache[sym];
+    if (cache && cache.periodOpenTime === expectedOpenTime && Array.isArray(cache.resistancesList) && cache.resistancesList.length > 0) {
+        return cache;
+    }
+    const data = await fetchKlinesWithFallback(sym, cfg.timeframe, 31);
+    if (!Array.isArray(data) || data.length < 5) return cache;
+    const curr = data[data.length - 1];
+    const openTime = Number(curr[0]);
+    const analysis = analyzeHistoryForSymbol(data);
+    symbolAnalysisCache[sym] = {
+        periodOpenTime: openTime,
+        firstRes: analysis.firstRes,
+        isFastCoin: analysis.isFastCoin,
+        resistancesList: analysis.resistancesList
+    };
+    if (Number.isFinite(analysis.firstRes)) {
+        state.resistances[sym] = analysis.firstRes;
+    }
+    return symbolAnalysisCache[sym];
+}
+
+function processSymbolTickData(sym, tick) {
+    ensureDay();
+    const cfg = PAPER_TARGETS[sym];
+    if (!cfg || !tick) return;
+
+    const periodOpenTime = Number(tick.periodOpenTime);
+    const openPrice = parseFloat(tick.openPrice);
+    const actualHigh = parseFloat(tick.actualHigh);
+    const actualLow = parseFloat(tick.actualLow);
+    const currPrice = parseFloat(tick.currPrice);
+    if (!Number.isFinite(currPrice) || !Number.isFinite(openPrice) || currPrice <= 0) return;
+
+    const vols = calcCandleVolumesFromValues(openPrice, actualHigh, actualLow, currPrice, tick.totalVol, tick.takerBuyVol);
+    state.prices[sym] = currPrice;
+
+    const cache = symbolAnalysisCache[sym];
+    if (!cache || cache.periodOpenTime !== periodOpenTime || !Array.isArray(cache.resistancesList) || !cache.resistancesList.length) {
+        refreshAnalysisForSymbol(sym, periodOpenTime).catch(() => {});
+    }
+    const activeCache = (cache && cache.periodOpenTime === periodOpenTime) ? cache : null;
+    const firstResistance = (activeCache && Number.isFinite(activeCache.firstRes))
+        ? activeCache.firstRes
+        : state.resistances[sym];
+    const isFastCoin = activeCache ? Boolean(activeCache.isFastCoin) : false;
+    const sellEval = evaluateFarSellLiquidity(currPrice, activeCache ? activeCache.resistancesList : []);
+    const farSellLiquidity = sellEval.farSellLiquidity;
+
+    if (!state.watchers[sym]) {
+        state.watchers[sym] = createFreshWatcher();
+    }
+
+    if (state.watchers[sym].periodOpenTime !== periodOpenTime || state.watchers[sym].timeframe !== cfg.timeframe) {
+        const freshW = createFreshWatcher();
+        freshW.timeframe = cfg.timeframe;
+        freshW.periodOpenTime = periodOpenTime;
+        state.watchers[sym] = freshW;
+    }
+    const w = state.watchers[sym];
+
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
+    const isNearPeriodEnd = (now.getUTCHours() === 23 && now.getUTCMinutes() === 59 && now.getUTCSeconds() >= 55);
+    const isInGrace = nowMs < graceUntil;
+    const settings = sanitizeSettings(state.settings || {});
+    const buyHigherThanSell = vols.buyVol > vols.sellVol;
+
+    // شرط إغلاق شمعة 15 دقيقة فوق افتتاح اليوم مع تفوق الشراء المنفذ الحقيقي
+    const c15 = latestClosed15m[sym];
+    const closed15mAboveOpen = Boolean(
+        c15
+        && c15.openTime >= periodOpenTime
+        && c15.closePrice > openPrice
+        && c15.takerBuyVol > c15.sellVol
+    );
+
+    w.buyDominant = buyHigherThanSell;
+    w.isFastCoin = isFastCoin;
+    w.farSellLiquidity = farSellLiquidity;
+    w.sellDistPct = sellEval.distPct;
+    w.closed15mAboveOpen = closed15mAboveOpen;
+
+    const belowOpenNow = currPrice < openPrice;
+    if (actualLow < openPrice || belowOpenNow) {
+        w.dippedBelowOpen = true;
+    }
+
+    if (belowOpenNow) {
+        w.reclaimConfirmTicks = 0;
+        if (!isInGrace) {
+            w.liveDippedBelowOpen = true;
+            w.armedForReclaim = true;
+        }
+    } else if (w.armedForReclaim && currPrice >= openPrice && buyHigherThanSell && isFastCoin && farSellLiquidity && closed15mAboveOpen) {
+        w.reclaimConfirmTicks = (w.reclaimConfirmTicks || 0) + 1;
+    } else if (w.armedForReclaim && currPrice < openPrice) {
+        w.reclaimConfirmTicks = 0;
+    }
+
+    let changed = false;
+
+    const closeTrade = (t, reason, pnlValue) => {
+        t.status = 'CLOSED';
+        t.closeReason = reason;
+        t.exitPrice = currPrice;
+        t.realizedPnl = Number(pnlValue.toFixed(2));
+        t.closedAt = new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+        w.lastCloseAt = nowMs;
+        changed = true;
+    };
+
+    // يغلق تلقائياً فقط عند تحقيق ربح 50% (ولا يغلق أبداً عند الكسر تحت الفتح إلا يدوياً)
+    state.trades.forEach(t => {
+        if (t.symbol === sym && t.status === 'OPEN') {
+            const baseNotional = Number(t.notionalUsd || cfg.notionalUsd || NOTIONAL_USD);
+            const profit50PctTargetUsd = Number((baseNotional * TP_PROFIT_PCT).toFixed(2));
+            const floatingPnl = (currPrice - t.entryPrice) * t.qty;
+
+            if (floatingPnl >= profit50PctTargetUsd) {
+                closeTrade(t, 'ربح 50% تلقائي', profit50PctTargetUsd);
+                w.armedForReclaim = false;
+                w.reclaimConfirmTicks = 0;
+                return;
+            }
+
+            if (settings.closeAtHourEnd && isNearPeriodEnd) {
+                closeTrade(t, 'نهاية اليوم', floatingPnl);
+                w.armedForReclaim = false;
+                w.reclaimConfirmTicks = 0;
+            }
+        }
+    });
+
+    const todayTradesCount = state.trades.length;
+    const underDailyTradeCap = todayTradesCount < MAX_DAILY_TRADES;
+    const underSymbolDailyCap = (w.cycleCount || 0) < MAX_TRADES_PER_SYMBOL_DAILY;
+    const isSmallCapEligible = !cfg.maxPriceUsd || currPrice <= cfg.maxPriceUsd;
+    const hasOpenTradeForSymbol = state.trades.some(t => t.symbol === sym && t.status === 'OPEN');
+    const reclaimedOpenAbove = w.liveDippedBelowOpen
+        && currPrice >= openPrice
+        && buyHigherThanSell
+        && isFastCoin
+        && farSellLiquidity
+        && closed15mAboveOpen
+        && ((w.reclaimConfirmTicks || 0) >= CONFIRM_TICKS_REQUIRED);
+    const cooldownPassed = !w.lastCloseAt || ((nowMs - w.lastCloseAt) >= COOLDOWN_MS);
+    const canOpenFromReclaim = w.armedForReclaim && reclaimedOpenAbove;
+
+    w.lastTickCheck = {
+        time: now.toISOString(),
+        timeframe: cfg.timeframe,
+        maxPriceUsd: cfg.maxPriceUsd,
+        isSmallCapEligible,
+        closed15mAboveOpen,
+        openPrice,
+        firstResistance,
+        currPrice,
+        buyHigherThanSell,
+        isFastCoin,
+        farSellLiquidity,
+        sellDistPct: sellEval.distPct,
+        tpProfitPct: TP_PROFIT_PCT * 100,
+        tpTargetUsd: TP_TARGET_USD,
+        closeOnRebreak: false,
+        todayTradesCount,
+        maxDailyTrades: MAX_DAILY_TRADES,
+        universeSize: SYMBOLS.length,
+        underDailyTradeCap,
+        underSymbolDailyCap,
+        reclaimedOpenAbove,
+        isInGrace,
+        hasOpenTradeForSymbol
+    };
+
+    if (
+        !hasOpenTradeForSymbol
+        && !isInGrace
+        && underDailyTradeCap
+        && underSymbolDailyCap
+        && isSmallCapEligible
+        && closed15mAboveOpen
+        && cooldownPassed
+        && canOpenFromReclaim
+        && currPrice > 0
+        && !isNearPeriodEnd
+    ) {
+        w.armedForReclaim = false;
+        w.reclaimConfirmTicks = 0;
+        w.liveDippedBelowOpen = false;
+        w.cycleCount += 1;
+        w.lastSkipReason = null;
+
+        const maxSlippage = openPrice * MAX_OPEN_SLIPPAGE_PCT;
+        const entryPrice = ((currPrice - openPrice) <= maxSlippage) ? openPrice : currPrice;
+        const qty = Number((cfg.notionalUsd / entryPrice).toFixed(4));
+        const targetPrice = entryPrice + (cfg.tpUsd / qty);
+
+        state.trades.unshift({
+            id: `${sym}_${cfg.timeframe}_${periodOpenTime}_${todayTradesCount + 1}_${Date.now()}`,
+            symbol: sym,
+            label: cfg.label,
+            timeframe: cfg.timeframe,
+            side: 'LONG',
+            notionalUsd: cfg.notionalUsd,
+            qty,
+            cycle: todayTradesCount + 1,
+            isReentry: false,
+            periodOpenTime,
+            openPrice,
+            firstResistance,
+            entryPrice,
+            targetPrice,
+            tpPct: TP_PROFIT_PCT * 100,
+            tpUsd: cfg.tpUsd,
+            minTrailPeakUsd: 0,
+            peakPnl: 0,
+            status: 'OPEN',
+            closeReason: null,
+            openedAt: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+            closedAt: null,
+            exitPrice: null,
+            realizedPnl: null
+        });
+        changed = true;
+        console.log(`[OPEN:1D:TP50PCT:15M_CLOSE] ${sym} (#${todayTradesCount + 1}/${MAX_DAILY_TRADES}) entry=${entryPrice} tp=50% ($${cfg.tpUsd})`);
+    } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
+        const reasons = [];
+        if (isInGrace) reasons.push('wake_grace');
+        if (!underDailyTradeCap) reasons.push('daily_10_cap_reached');
+        if (!underSymbolDailyCap) reasons.push('symbol_daily_once_used');
+        if (!isSmallCapEligible) reasons.push('price_above_1usd');
+        if (!closed15mAboveOpen) reasons.push('waiting_15m_close_above_open');
+        if (!buyHigherThanSell) reasons.push('sell_higher_than_buy');
+        if (!farSellLiquidity) reasons.push('near_sell_liquidity');
+        if (!isFastCoin) reasons.push('not_fast_coin');
+        if (reasons.length) w.lastSkipReason = reasons.join(',');
+    }
+
+    if (changed) {
+        saveState(state);
+    }
+}
+
+function processSymbolKlines(sym, klines) {
+    if (!Array.isArray(klines) || klines.length < 1) return;
+    const currKline = klines[klines.length - 1];
+    if (klines.length >= 5) {
+        const analysis = analyzeHistoryForSymbol(klines);
+        symbolAnalysisCache[sym] = {
+            periodOpenTime: Number(currKline[0]),
+            firstRes: analysis.firstRes,
+            isFastCoin: analysis.isFastCoin,
+            resistancesList: analysis.resistancesList
+        };
+        if (Number.isFinite(analysis.firstRes)) {
+            state.resistances[sym] = analysis.firstRes;
+        }
+    }
+    const tickObj = {
+        periodOpenTime: Number(currKline[0]),
+        openPrice: parseFloat(currKline[1]),
+        actualHigh: parseFloat(currKline[2]),
+        actualLow: parseFloat(currKline[3]),
+        currPrice: parseFloat(currKline[4]),
+        totalVol: parseFloat(currKline[5]),
+        takerBuyVol: parseFloat(currKline[9])
+    };
+    latestPeriodCandle[sym] = Object.assign({}, tickObj);
+    processSymbolTickData(sym, tickObj);
+}
+
+let isPolling = false;
+async function pollAllSymbols(forceEvenIfWsActive = false) {
+    if (isPolling) return;
+    const wsHealthy = ws && ws.readyState === 1 && (Date.now() - lastWsMessageAt) < 4000;
+    if (wsHealthy && !forceEvenIfWsActive) return;
+
+    isPolling = true;
+    try {
+        noteTickGap();
+        await refresh200CoinUniverse(false);
+        const batchSize = 25;
+        for (let i = 0; i < SYMBOLS.length; i += batchSize) {
+            const chunk = SYMBOLS.slice(i, i + batchSize);
+            await Promise.all(chunk.map(async (sym) => {
+                const cfg = PAPER_TARGETS[sym];
+                const data = await fetchKlinesWithFallback(sym, cfg.timeframe, 31);
+                if (!latestClosed15m[sym]) {
+                    const k15 = await fetchKlinesWithFallback(sym, '15m', 2);
+                    if (Array.isArray(k15) && k15.length >= 2) {
+                        const closed15 = k15[k15.length - 2];
+                        const totalVol15 = parseFloat(closed15[5]) || 0;
+                        const takerBuy15 = parseFloat(closed15[9]) || 0;
+                        latestClosed15m[sym] = {
+                            openTime: Number(closed15[0]),
+                            closePrice: parseFloat(closed15[4]),
+                            totalVol: totalVol15,
+                            takerBuyVol: takerBuy15,
+                            sellVol: Math.max(0, totalVol15 - takerBuy15)
+                        };
+                    }
+                }
+                if (data) {
+                    processSymbolKlines(sym, data);
+                }
+            }));
+        }
+    } catch (err) {
+        console.error('Binance poll error:', err.message);
+    } finally {
+        isPolling = false;
+    }
+}
+
+function scheduleWsReconnect() {
+    if (wsReconnectTimer) return;
+    wsReconnectTimer = setTimeout(() => {
+        wsReconnectTimer = null;
+        connectBinanceWebSocket();
+    }, WS_RECONNECT_MS);
+}
+
+function connectBinanceWebSocket() {
+    if (typeof globalThis.WebSocket !== 'function') {
+        console.log('Global WebSocket unavailable, using REST fallback');
+        return;
+    }
+
+    const baseWs = BINANCE_WS_ENDPOINTS[wsEndpointIndex % BINANCE_WS_ENDPOINTS.length];
+    const klineStreams = SYMBOLS.map(s => `${s.toLowerCase()}@kline_1d`);
+    const kline15mStreams = SYMBOLS.map(s => `${s.toLowerCase()}@kline_15m`);
+    const tradeStreams = SYMBOLS.map(s => `${s.toLowerCase()}@aggTrade`);
+    const url = `${baseWs}?streams=${[...klineStreams, ...kline15mStreams, ...tradeStreams].join('/')}`;
+
+    try {
+        if (ws) {
+            try { ws.close(); } catch (e) {}
+            ws = null;
+        }
+
+        const socket = new globalThis.WebSocket(url);
+        ws = socket;
+
+        socket.addEventListener('open', () => {
+            wsReconnectTimer = null;
+            lastWsMessageAt = Date.now();
+            console.log(`[WS] Connected (${SYMBOLS.length} coins, 15m close + real taker buy/sell, TP=50%, 24H) to ${baseWs}`);
+        });
+
+        socket.addEventListener('message', (event) => {
+            try {
+                lastWsMessageAt = Date.now();
+                noteTickGap();
+                const msg = JSON.parse(event.data);
+                const data = msg && msg.data;
+                if (!data || !data.s) return;
+
+                const sym = String(data.s).toUpperCase();
+                const cfg = PAPER_TARGETS[sym];
+                if (!cfg) return;
+
+                if (data.e === 'kline' && data.k) {
+                    const k = data.k;
+                    if (k.i === '15m') {
+                        if (k.x === true) {
+                            const totalVol15 = parseFloat(k.v) || 0;
+                            const takerBuy15 = parseFloat(k.V) || 0;
+                            latestClosed15m[sym] = {
+                                openTime: Number(k.t),
+                                closePrice: parseFloat(k.c),
+                                totalVol: totalVol15,
+                                takerBuyVol: takerBuy15,
+                                sellVol: Math.max(0, totalVol15 - takerBuy15)
+                            };
+                        }
+                        return;
+                    }
+                    if (k.i !== cfg.timeframe) return;
+                    latestPeriodCandle[sym] = {
+                        periodOpenTime: Number(k.t),
+                        openPrice: parseFloat(k.o),
+                        actualHigh: parseFloat(k.h),
+                        actualLow: parseFloat(k.l),
+                        currPrice: parseFloat(k.c),
+                        totalVol: parseFloat(k.v),
+                        takerBuyVol: parseFloat(k.V)
+                    };
+                    processSymbolTickData(sym, latestPeriodCandle[sym]);
+                    return;
+                }
+
+                if (data.e === 'aggTrade' && latestPeriodCandle[sym]) {
+                    const tradePrice = parseFloat(data.p);
+                    const tradeQty = parseFloat(data.q);
+                    if (!Number.isFinite(tradePrice)) return;
+                    const c = latestPeriodCandle[sym];
+                    c.currPrice = tradePrice;
+                    if (tradePrice > c.actualHigh) c.actualHigh = tradePrice;
+                    if (tradePrice < c.actualLow) c.actualLow = tradePrice;
+                    if (Number.isFinite(tradeQty) && tradeQty > 0) {
+                        c.totalVol = (Number(c.totalVol) || 0) + tradeQty;
+                        if (data.m === false) {
+                            c.takerBuyVol = (Number(c.takerBuyVol) || 0) + tradeQty;
+                        }
+                    }
+                    processSymbolTickData(sym, c);
+                }
+            } catch (e) {
+                // تجاهل رسائل غير صالحة
+            }
+        });
+
+        socket.addEventListener('error', () => {
+            wsEndpointIndex += 1;
+            scheduleWsReconnect();
+        });
+
+        socket.addEventListener('close', () => {
+            if (ws === socket) ws = null;
+            wsEndpointIndex += 1;
+            scheduleWsReconnect();
+        });
+    } catch (err) {
+        wsEndpointIndex += 1;
+        scheduleWsReconnect();
+    }
+}
+
+function startKeepAlivePing() {
+    const publicUrl = process.env.RENDER_EXTERNAL_URL;
+    if (!publicUrl) return;
+    setInterval(() => {
+        try {
+            https.get(`${publicUrl}/api/radar`, (res) => {
+                res.resume();
+            }).on('error', () => {});
+        } catch (e) {}
+    }, SELF_PING_MS);
+}
+
+function sendJson(res, statusCode, payload) {
+    res.writeHead(statusCode, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type'
+    });
+    res.end(JSON.stringify(payload));
+}
+
+const server = http.createServer((req, res) => {
+    if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type'
+        });
+        return res.end();
+    }
+
+    if (req.url === '/' && req.method === 'GET' && fs.existsSync(HTML_FILE)) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return fs.createReadStream(HTML_FILE).pipe(res);
+    }
+
+    if (req.url === '/api/radar' && req.method === 'GET') {
+        ensureDay();
+        return sendJson(res, 200, {
+            dayKey: state.dayKey,
+            universeCount: SYMBOLS.length,
+            trades: state.trades,
+            settings: state.settings,
+            prices: state.prices,
+            resistances: state.resistances,
+            watchers: state.watchers
+        });
+    }
+
+    if (req.url === '/api/radar' && req.method === 'POST') {
+        let body = '';
+        req.on('data', chunk => { body += chunk.toString(); });
+        req.on('end', () => {
+            try {
+                ensureDay();
+                const parsed = body ? JSON.parse(body) : {};
+                if (parsed.action === 'reset') {
+                    state = createFreshState(parsed.settings || state.settings);
+                    initSymbolStructures(SYMBOLS);
+                    saveState(state);
+                } else if (parsed.action === 'settings' && parsed.settings) {
+                    state.settings = sanitizeSettings(parsed.settings);
+                    saveState(state);
+                } else if (parsed.action === 'manual_close' && parsed.tradeId) {
+                    closeTradeByIdManual(parsed.tradeId);
+                }
+                return sendJson(res, 200, {
+                    dayKey: state.dayKey,
+                    universeCount: SYMBOLS.length,
+                    trades: state.trades,
+                    settings: state.settings,
+                    prices: state.prices,
+                    resistances: state.resistances,
+                    watchers: state.watchers
+                });
+            } catch (err) {
+                return sendJson(res, 400, { error: 'Invalid JSON' });
+            }
+        });
+        return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+});
+
+server.listen(PORT, () => {
+    console.log(`Daily Small-Cap Radar Server (up to ${MAX_UNIVERSE_COINS} coins, 15m close + real taker buy/sell, TP=50%, 24H) running on http://localhost:${PORT}`);
+    refresh200CoinUniverse(true).finally(() => pollAllSymbols(true));
+    connectBinanceWebSocket();
+    setInterval(() => pollAllSymbols(false), FALLBACK_POLL_MS);
+    startKeepAlivePing();
+});
