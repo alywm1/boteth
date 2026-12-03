@@ -25,6 +25,7 @@ const TP_TARGET_USD = 30;
 const PROTECT_ARM_USD = 10;
 const PROTECT_FLOOR_USD = 10;
 const STRONG_PUMP_PCT = 3.5;
+const FRESH_15M_MAX_AGE_MS = 20 * 60 * 1000;
 
 const BINANCE_ENDPOINTS = [
     'https://data-api.binance.vision',
@@ -98,7 +99,7 @@ function initSymbolStructures(symbolList) {
         if (!hourlyMomentumCache[s]) {
             hourlyMomentumCache[s] = {
                 updatedAt: 0,
-                validRsiEntry: true,
+                validRsiEntry: false,
                 weakExhaustedRebound: false,
                 currentRsi: null,
                 reason: 'بانتظار فحص RSI'
@@ -127,7 +128,7 @@ function createFreshWatcher() {
         closed15mAboveOpen: false,
         hadStrongPumpToday: false,
         pumpedAndBrokenToday: false,
-        validRsiEntry: true,
+        validRsiEntry: false,
         weakExhaustedRebound: false,
         currentRsi: null,
         rsiReason: null,
@@ -357,12 +358,12 @@ function calcRsiArray(closes, period = 6) {
 
 function evaluateHourlyRsiDirection(hourlyKlines) {
     if (!Array.isArray(hourlyKlines) || hourlyKlines.length < 8) {
-        return { validRsiEntry: true, weakExhaustedRebound: false, currentRsi: null, reason: 'بيانات ساعات غير كافية' };
+        return { validRsiEntry: false, weakExhaustedRebound: false, currentRsi: null, reason: 'بيانات ساعات غير كافية' };
     }
     const closes = hourlyKlines.map(c => parseFloat(c[4]));
     const rsiArr = calcRsiArray(closes, 6).filter(v => Number.isFinite(v));
     if (rsiArr.length < 3) {
-        return { validRsiEntry: true, weakExhaustedRebound: false, currentRsi: null, reason: 'RSI غير مكتمل' };
+        return { validRsiEntry: false, weakExhaustedRebound: false, currentRsi: null, reason: 'RSI غير مكتمل' };
     }
 
     const currRsi = rsiArr[rsiArr.length - 1];
@@ -392,12 +393,12 @@ function evaluateHourlyRsiDirection(hourlyKlines) {
 async function refreshHourlyMomentumForSymbol(sym, force = false) {
     const nowMs = Date.now();
     const cached = hourlyMomentumCache[sym];
-    if (!force && cached && (nowMs - cached.updatedAt) < 15000) {
+    if (!force && cached && cached.updatedAt > 0 && (nowMs - cached.updatedAt) < 15000) {
         return cached;
     }
     const klines1h = await fetchJsonWithFallback(`/api/v3/klines?symbol=${sym}&interval=1h&limit=24`, 2000);
     if (!Array.isArray(klines1h) || klines1h.length < 8) {
-        return cached || { validRsiEntry: true, weakExhaustedRebound: false, currentRsi: null, reason: 'غير متوفر' };
+        return cached || { validRsiEntry: false, weakExhaustedRebound: false, currentRsi: null, reason: 'غير متوفر' };
     }
     const evalRes = evaluateHourlyRsiDirection(klines1h);
     const pack = Object.assign({ updatedAt: nowMs }, evalRes);
@@ -607,7 +608,7 @@ function processSymbolTickData(sym, tick) {
     }
     const w = state.watchers[sym];
 
-    const hMom = hourlyMomentumCache[sym] || { validRsiEntry: true, weakExhaustedRebound: false, currentRsi: null, reason: 'بانتظار فحص RSI' };
+    const hMom = hourlyMomentumCache[sym] || { validRsiEntry: false, weakExhaustedRebound: false, currentRsi: null, reason: 'بانتظار فحص RSI' };
     refreshHourlyMomentumForSymbol(sym, false).catch(() => {});
 
     const nowMs = Date.now();
@@ -618,11 +619,16 @@ function processSymbolTickData(sym, tick) {
     const buyHigherThanSell = vols.buyVol > vols.sellVol;
 
     const c15 = latestClosed15m[sym];
-    const closed15mAboveOpen = Boolean(
+    const isFresh15m = Boolean(
         c15
         && c15.openTime >= periodOpenTime
+        && (nowMs - c15.openTime) <= FRESH_15M_MAX_AGE_MS
+    );
+    const closed15mAboveOpen = Boolean(
+        isFresh15m
         && c15.closePrice > openPrice
         && c15.takerBuyVol > c15.sellVol
+        && currPrice > openPrice
     );
 
     const dayPeakPrice = Math.max(currPrice, actualHigh);
