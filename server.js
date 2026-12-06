@@ -9,7 +9,7 @@ const HTML_FILE = path.join(__dirname, 'index.html');
 const FALLBACK_POLL_MS = 1000;
 const UNIVERSE_REFRESH_MS = 15 * 60 * 1000;
 const WAKE_GRACE_MS = 20000;
-const GAP_THRESHOLD_MS = 5000;
+const GAP_THRESHOLD_MS = 15000; // رفع المهلة إلى 15 ثانية لتجنب إلغاء التأكيد عند التقطيع اللحظي
 const SELF_PING_MS = 10 * 60 * 1000;
 const WS_RECONNECT_MS = 2000;
 const MAX_OPEN_SLIPPAGE_PCT = 0.0005;
@@ -88,37 +88,6 @@ function buildTargetsFromSymbols(symbolList) {
     return map;
 }
 
-function initSymbolStructures(symbolList) {
-    symbolList.forEach(s => {
-        if (!symbolAnalysisCache[s]) {
-            symbolAnalysisCache[s] = {
-                periodOpenTime: null,
-                firstRes: null,
-                isFastCoin: false,
-                resistancesList: []
-            };
-        }
-        if (!(s in latestPeriodCandle)) latestPeriodCandle[s] = null;
-        if (!(s in latestClosed15m)) latestClosed15m[s] = null;
-        if (!hourlyMomentumCache[s]) {
-            hourlyMomentumCache[s] = {
-                updatedAt: 0,
-                validRsiEntry: false,
-                weakExhaustedRebound: false,
-                currentRsi: null,
-                hourOpenPrice: null,
-                aboveHourOpen: false,
-                reason: 'بانتظار فحص شمعة الساعة و RSI'
-            };
-        }
-        if (state && state.watchers && !state.watchers[s]) {
-            state.watchers[s] = createFreshWatcher();
-        }
-        if (state && state.prices && !(s in state.prices)) state.prices[s] = null;
-        if (state && state.resistances && !(s in state.resistances)) state.resistances[s] = null;
-    });
-}
-
 function createFreshWatcher() {
     return {
         timeframe: null,
@@ -185,28 +154,123 @@ function createFreshState(settings = DEFAULT_SETTINGS) {
     };
 }
 
+function saveState(stateObj) {
+    try {
+        fs.writeFileSync(STATE_FILE, JSON.stringify(stateObj, null, 2), 'utf8');
+    } catch (err) {
+        console.error('Error saving radar_state.json:', err.message);
+    }
+}
+
+function loadState() {
+    const today = getUtcDayKey();
+    try {
+        if (fs.existsSync(STATE_FILE)) {
+            const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+            if (raw && raw.dayKey === today && Array.isArray(raw.trades)) {
+                const mergedWatchers = buildEmptyWatchers();
+                if (raw.watchers && typeof raw.watchers === 'object') {
+                    Object.keys(raw.watchers).forEach(s => {
+                        mergedWatchers[s] = Object.assign({}, createFreshWatcher(), raw.watchers[s] || {});
+                    });
+                }
+                const filteredTrades = raw.trades.slice(0, MAX_DAILY_TRADES);
+                const mergedSettings = sanitizeSettings(raw.settings || {});
+                return Object.assign(createFreshState(mergedSettings), raw, {
+                    dayKey: today,
+                    trades: filteredTrades,
+                    activityLogs: Array.isArray(raw.activityLogs) ? raw.activityLogs.slice(0, MAX_ACTIVITY_LOGS) : [],
+                    settings: mergedSettings,
+                    prices: Object.assign(buildEmptyMap(), raw.prices || {}),
+                    resistances: Object.assign(buildEmptyMap(), raw.resistances || {}),
+                    watchers: mergedWatchers
+                });
+            }
+        }
+    } catch (err) {
+        console.error('Error loading radar_state.json:', err.message);
+    }
+    const fresh = createFreshState();
+    saveState(fresh);
+    return fresh;
+}
+
+let state = loadState();
+
+function initSymbolStructures(symbolList) {
+    symbolList.forEach(s => {
+        if (!symbolAnalysisCache[s]) {
+            symbolAnalysisCache[s] = {
+                periodOpenTime: null,
+                firstRes: null,
+                isFastCoin: false,
+                resistancesList: []
+            };
+        }
+        if (!(s in latestPeriodCandle)) latestPeriodCandle[s] = null;
+        if (!(s in latestClosed15m)) latestClosed15m[s] = null;
+        if (!hourlyMomentumCache[s]) {
+            hourlyMomentumCache[s] = {
+                updatedAt: 0,
+                validRsiEntry: false,
+                weakExhaustedRebound: false,
+                currentRsi: null,
+                hourOpenPrice: null,
+                aboveHourOpen: false,
+                reason: 'بانتظار فحص شمعة الساعة و RSI'
+            };
+        }
+        if (state && state.watchers && !state.watchers[s]) {
+            state.watchers[s] = createFreshWatcher();
+        }
+        if (state && state.prices && !(s in state.prices)) state.prices[s] = null;
+        if (state && state.resistances && !(s in state.resistances)) state.resistances[s] = null;
+    });
+}
+
+initSymbolStructures(SYMBOLS);
+
+function ensureDay() {
+    const today = getUtcDayKey();
+    if (state.dayKey !== today) {
+        state = createFreshState(state.settings);
+        initSymbolStructures(SYMBOLS);
+        saveState(state);
+    }
+}
+
 function recordActivityLog(stateObj, type, symbol, reason, extra = {}) {
     if (!stateObj) return;
     if (!Array.isArray(stateObj.activityLogs)) {
         stateObj.activityLogs = [];
     }
+    const nowMs = Date.now();
     const entry = {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        time: new Date().toISOString(),
-        timeAr: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        id: `${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+        time: new Date(nowMs).toISOString(),
+        timeAr: new Date(nowMs).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
         type, // ENTRY | CANCEL | CLOSE
         symbol,
         reason,
         ...extra
     };
+
     const prevTop = stateObj.activityLogs[0];
-    if (prevTop && prevTop.type === entry.type && prevTop.symbol === entry.symbol && prevTop.reason === entry.reason) {
+    if (
+        prevTop &&
+        prevTop.type === entry.type &&
+        prevTop.symbol === entry.symbol &&
+        extra.tradeId &&
+        prevTop.tradeId === extra.tradeId
+    ) {
         return;
     }
+
     stateObj.activityLogs.unshift(entry);
     if (stateObj.activityLogs.length > MAX_ACTIVITY_LOGS) {
         stateObj.activityLogs = stateObj.activityLogs.slice(0, MAX_ACTIVITY_LOGS);
     }
+    saveState(stateObj);
 }
 
 function calcNetPnlAfterFees(entryPrice, exitPrice, qty, notionalUsd = NOTIONAL_USD, feeRatePct = FEE_RATE_PCT) {
@@ -277,88 +341,52 @@ function updateTradeTrailingState(trade, currentNetPnl) {
     return changed;
 }
 
+function mergeSingleTradePair(cur, inc) {
+    if (!cur) return inc;
+    if (!inc) return cur;
+    if (cur.status === 'CLOSED') return cur;
+    if (inc.status === 'CLOSED') return inc;
+
+    const merged = Object.assign({}, inc, cur);
+    const curPeak = Number(cur.peakPnl) || 0;
+    const incPeak = Number(inc.peakPnl) || 0;
+    merged.peakPnl = Number(Math.max(curPeak, incPeak).toFixed(2));
+
+    const curFloor = Number.isFinite(Number(cur.trailingFloorUsd)) ? Number(cur.trailingFloorUsd) : -Infinity;
+    const incFloor = Number.isFinite(Number(inc.trailingFloorUsd)) ? Number(inc.trailingFloorUsd) : -Infinity;
+    if (Number.isFinite(Math.max(curFloor, incFloor))) {
+        merged.trailingFloorUsd = Number(Math.max(curFloor, incFloor).toFixed(2));
+    }
+    merged.protectedArmed = Boolean(cur.protectedArmed || inc.protectedArmed || merged.peakPnl >= (merged.protectArmUsd || PROTECT_ARM_USD));
+    if (Number.isFinite(Number(inc.floatingNetPnl))) {
+        merged.floatingNetPnl = Number(inc.floatingNetPnl);
+    }
+    return merged;
+}
+
 function mergeIncomingTradesSafely(existingTrades, incomingTrades) {
     if (!Array.isArray(incomingTrades) || !incomingTrades.length) {
-        return existingTrades;
+        return Array.isArray(existingTrades) ? existingTrades.slice(0, MAX_DAILY_TRADES) : [];
     }
-    const existingById = new Map();
+    const byId = new Map();
+
     (existingTrades || []).forEach(t => {
-        if (t && t.id) existingById.set(t.id, t);
+        if (t && t.id) byId.set(t.id, t);
     });
 
-    return incomingTrades.slice(0, MAX_DAILY_TRADES).map(inc => {
-        const cur = inc && inc.id ? existingById.get(inc.id) : null;
-        if (!cur) return inc;
-
-        const merged = Object.assign({}, inc, cur);
-        if (cur.status === 'CLOSED') {
-            return cur;
-        }
-        const curPeak = Number(cur.peakPnl) || 0;
-        const incPeak = Number(inc.peakPnl) || 0;
-        merged.peakPnl = Number(Math.max(curPeak, incPeak).toFixed(2));
-
-        const curFloor = Number.isFinite(Number(cur.trailingFloorUsd)) ? Number(cur.trailingFloorUsd) : -Infinity;
-        const incFloor = Number.isFinite(Number(inc.trailingFloorUsd)) ? Number(inc.trailingFloorUsd) : -Infinity;
-        if (Number.isFinite(Math.max(curFloor, incFloor))) {
-            merged.trailingFloorUsd = Number(Math.max(curFloor, incFloor).toFixed(2));
-        }
-        merged.protectedArmed = Boolean(cur.protectedArmed || inc.protectedArmed || merged.peakPnl >= (merged.protectArmUsd || PROTECT_ARM_USD));
-        return merged;
+    incomingTrades.forEach(inc => {
+        if (!inc || !inc.id) return;
+        const cur = byId.get(inc.id);
+        byId.set(inc.id, mergeSingleTradePair(cur, inc));
     });
-}
 
-function loadState() {
-    const today = getUtcDayKey();
-    try {
-        if (fs.existsSync(STATE_FILE)) {
-            const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-            if (raw && raw.dayKey === today && Array.isArray(raw.trades)) {
-                const mergedWatchers = buildEmptyWatchers();
-                if (raw.watchers && typeof raw.watchers === 'object') {
-                    Object.keys(raw.watchers).forEach(s => {
-                        mergedWatchers[s] = Object.assign({}, createFreshWatcher(), raw.watchers[s] || {});
-                    });
-                }
-                const filteredTrades = raw.trades.slice(0, MAX_DAILY_TRADES);
-                const mergedSettings = sanitizeSettings(raw.settings || {});
-                return Object.assign(createFreshState(mergedSettings), raw, {
-                    dayKey: today,
-                    trades: filteredTrades,
-                    activityLogs: Array.isArray(raw.activityLogs) ? raw.activityLogs.slice(0, MAX_ACTIVITY_LOGS) : [],
-                    settings: mergedSettings,
-                    prices: Object.assign(buildEmptyMap(), raw.prices || {}),
-                    resistances: Object.assign(buildEmptyMap(), raw.resistances || {}),
-                    watchers: mergedWatchers
-                });
-            }
-        }
-    } catch (err) {
-        console.error('Error loading radar_state.json:', err.message);
-    }
-    const fresh = createFreshState();
-    saveState(fresh);
-    return fresh;
-}
-
-function saveState(stateObj) {
-    try {
-        fs.writeFileSync(STATE_FILE, JSON.stringify(stateObj, null, 2), 'utf8');
-    } catch (err) {
-        console.error('Error saving radar_state.json:', err.message);
-    }
-}
-
-let state = loadState();
-initSymbolStructures(SYMBOLS);
-
-function ensureDay() {
-    const today = getUtcDayKey();
-    if (state.dayKey !== today) {
-        state = createFreshState(state.settings);
-        initSymbolStructures(SYMBOLS);
-        saveState(state);
-    }
+    return Array.from(byId.values())
+        .sort((a, b) => {
+            const ta = Number(String(a.id || '').split('_').pop()) || 0;
+            const tb = Number(String(b.id || '').split('_').pop()) || 0;
+            return tb - ta;
+        })
+        .slice(0, MAX_DAILY_TRADES);
 }
 
 function closeTradeByIdManual(tradeId) {
@@ -383,6 +411,7 @@ function closeTradeByIdManual(tradeId) {
                 state.watchers[t.symbol].pending15mCandleOpenTime = null;
             }
             recordActivityLog(state, 'CLOSE', t.symbol, 'إغلاق يدوي', {
+                tradeId: t.id,
                 netPnl: pnlCalc.netPnl,
                 feesPaid: pnlCalc.totalFees,
                 exitPrice: livePrice,
@@ -427,6 +456,7 @@ function evaluateOpenTradesForPrice(sym, currPrice, nowMs = Date.now()) {
             }
         }
         recordActivityLog(state, 'CLOSE', t.symbol, reason, {
+            tradeId: t.id,
             netPnl: t.realizedPnl,
             feesPaid: t.feesPaid,
             exitPrice: price,
@@ -439,7 +469,6 @@ function evaluateOpenTradesForPrice(sym, currPrice, nowMs = Date.now()) {
     state.trades.forEach(t => {
         if (t && t.symbol === sym && t.status === 'OPEN') {
             const tpTarget = Number(t.tpUsd || TP_TARGET_USD);
-            const armUsd = Number(t.protectArmUsd || PROTECT_ARM_USD);
             const baseFloorUsd = Number(t.protectFloorUsd || PROTECT_FLOOR_USD);
             const feeRate = Number(t.feeRatePct || FEE_RATE_PCT);
             const pnlCalc = calcNetPnlAfterFees(t.entryPrice, price, t.qty, t.notionalUsd || NOTIONAL_USD, feeRate);
@@ -654,13 +683,17 @@ async function refreshHourlyMomentumForSymbol(sym, force = false) {
     }
     const klines1h = await fetchJsonWithFallback(`/api/v3/klines?symbol=${sym}&interval=1h&limit=24`, 2000);
     if (!Array.isArray(klines1h) || klines1h.length < 8) {
-        return cached || {
+        // تحديث وقت المحاولة لمنع إغراق الطلبات عند فشل الشبكة
+        const fallback = cached || {
             validRsiEntry: false,
             weakExhaustedRebound: false,
             currentRsi: null,
             hourOpenPrice: null,
             reason: 'غير متوفر'
         };
+        fallback.updatedAt = nowMs;
+        hourlyMomentumCache[sym] = fallback;
+        return fallback;
     }
     const evalRes = evaluateHourlyTrendAndRsi(klines1h);
     const pack = Object.assign({ updatedAt: nowMs }, evalRes);
@@ -990,7 +1023,10 @@ function processSymbolTickData(sym, tick) {
     const closed15mAboveOpen = Boolean(c15BullishAboveOpen && wait60SecElapsed && currPrice >= openPrice);
     w.closed15mAboveOpen = closed15mAboveOpen;
 
-    const todayTradesCount = state.trades.length;
+    // حساب صفقات اليوم بناءً على dayKey لضمان الدقة
+    const todayTradesCount = Array.isArray(state.trades)
+        ? state.trades.filter(t => t && (!t.dayKey || t.dayKey === state.dayKey)).length
+        : 0;
     const underDailyTradeCap = todayTradesCount < MAX_DAILY_TRADES;
     const underSymbolDailyCap = (w.cycleCount || 0) < MAX_TRADES_PER_SYMBOL_DAILY;
     const notBlockedAfterPumpBreak = !w.pumpedAndBrokenToday;
@@ -1055,23 +1091,16 @@ function processSymbolTickData(sym, tick) {
         && currPrice > 0
         && !isNearPeriodEnd
     ) {
-        w.armedForReclaim = false;
-        w.reclaimConfirmTicks = 0;
-        w.liveDippedBelowOpen = false;
-        w.awaitingConfirmation = false;
-        w.confirmStartAt = null;
-        w.pending15mCandleOpenTime = null;
-        w.cycleCount += 1;
-        w.lastSkipReason = null;
-
         const maxSlippage = openPrice * MAX_OPEN_SLIPPAGE_PCT;
         const entryPrice = ((currPrice - openPrice) <= maxSlippage) ? openPrice : currPrice;
         const qty = Number((cfg.notionalUsd / entryPrice).toFixed(4));
         const targetPrice = entryPrice + (cfg.tpUsd / qty);
         const initPnlCalc = calcNetPnlAfterFees(entryPrice, currPrice, qty, cfg.notionalUsd, FEE_RATE_PCT);
+        const tradeId = `${sym}_${cfg.timeframe}_${periodOpenTime}_${todayTradesCount + 1}_${nowMs}`;
 
         const newTrade = {
-            id: `${sym}_${cfg.timeframe}_${periodOpenTime}_${todayTradesCount + 1}_${Date.now()}`,
+            id: tradeId,
+            dayKey: state.dayKey,
             symbol: sym,
             label: cfg.label,
             timeframe: cfg.timeframe,
@@ -1105,16 +1134,31 @@ function processSymbolTickData(sym, tick) {
 
         updateTradeTrailingState(newTrade, initPnlCalc.netPnl);
         state.trades.unshift(newTrade);
-        recordActivityLog(state, 'ENTRY', sym, aboveHourOpen
-            ? `دخول بعد إغلاق 15m وتأكيد 60ث وتفوق الشراء (${buyRatio}x) وفوق افتتاح الساعة`
-            : `دخول بعد إغلاق 15m وتأكيد 60ث وتفوق الشراء (${buyRatio}x)`, {
-            entryPrice,
-            aboveHourOpen,
-            buyRatio,
-            peakNetPnl: newTrade.peakPnl,
-            trailingFloorUsd: newTrade.trailingFloorUsd ?? null
-        });
-        changed = true;
+        state.trades = state.trades.slice(0, MAX_DAILY_TRADES);
+
+        const confirmedInserted = state.trades.some(t => t && t.id === tradeId);
+        if (confirmedInserted) {
+            w.armedForReclaim = false;
+            w.reclaimConfirmTicks = 0;
+            w.liveDippedBelowOpen = false;
+            w.awaitingConfirmation = false;
+            w.confirmStartAt = null;
+            w.pending15mCandleOpenTime = null;
+            w.cycleCount += 1;
+            w.lastSkipReason = null;
+
+            recordActivityLog(state, 'ENTRY', sym, aboveHourOpen
+                ? `دخول بعد إغلاق 15m وتأكيد 60ث وتفوق الشراء (${buyRatio}x) وفوق افتتاح الساعة`
+                : `دخول بعد إغلاق 15m وتأكيد 60ث وتفوق الشراء (${buyRatio}x)`, {
+                tradeId,
+                entryPrice,
+                aboveHourOpen,
+                buyRatio,
+                peakNetPnl: newTrade.peakPnl,
+                trailingFloorUsd: newTrade.trailingFloorUsd ?? null
+            });
+            changed = true;
+        }
     } else if (!hasOpenTradeForSymbol && currPrice >= openPrice) {
         const reasons = [];
         if (isInGrace) reasons.push('wake_grace');
